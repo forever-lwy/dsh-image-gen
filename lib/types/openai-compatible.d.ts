@@ -1,4 +1,5 @@
 import type { ImageMediaType } from '@deepseek-ai/dsh-attachment';
+import { type WithProviderTransport } from './provider-transport.js';
 import { type ArkOutputOptions } from './shared.js';
 /**
  * What an images request can return: the raster types the attachment layer
@@ -34,7 +35,7 @@ export interface CompatibleReferenceImage {
     data: Uint8Array;
     mediaType: ImageMediaType;
 }
-export declare function generateOpenAICompatibleImage(input: {
+export declare function generateOpenAICompatibleImage(input: WithProviderTransport & {
     provider: 'openai' | 'openai-compat' | 'seedream' | 'xai' | 'zhipu';
     apiKey: string;
     baseURL: string;
@@ -70,7 +71,7 @@ export declare function generateOpenAICompatibleImage(input: {
  * (#140): submit → poll `/v1/tasks/{id}` → download `output_images`.
  */
 export type CompatEditFormat = 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'xaiJson' | 'qwenJson' | 'modelscopeAsync';
-export declare function editOpenAICompatibleImage(input: {
+export declare function editOpenAICompatibleImage(input: WithProviderTransport & {
     apiKey: string;
     baseURL: string;
     model: string;

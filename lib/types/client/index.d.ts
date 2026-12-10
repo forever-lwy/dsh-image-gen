@@ -12,6 +12,7 @@ import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import { type ComfyUIWorkflowEntry, type OpenAICompatChannel, type ImageProvider } from '../shared.js';
 import { type LocaleService } from './gallery-view.js';
 export { GeneratedImageCard, GeneratedImagesCard, PromotedImageResultNode } from './image-result-view.js';
+import { type ProviderProxySettings } from '../proxy-settings.js';
 type Provider = ImageProvider;
 interface ImageSettings {
     provider?: Provider;
@@ -37,6 +38,7 @@ interface ImageSettings {
     openaiCompatEditSizeMode?: 'auto' | 'selected';
     /** Edit-request shape for the openai-compat relay (#41); see src/config.ts. `modelscopeAsync` also switches generation to the async task flow (#140). */
     openaiCompatEditFormat?: 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'modelscopeAsync';
+    providerProxies?: ProviderProxySettings;
     /** Extra JSON fields merged into the JSON edit body; ignored in multipart mode. */
     openaiCompatEditExtra?: Record<string, unknown>;
     seedreamBaseURL?: string;

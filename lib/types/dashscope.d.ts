@@ -1,6 +1,7 @@
 /** DashScope Qwen Image generation and editing adapter. */
 import type { ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment';
-export interface DashScopeImageOptions {
+import { type WithProviderTransport } from './provider-transport.js';
+export interface DashScopeImageOptions extends WithProviderTransport {
     apiKey: string;
     endpoint: string;
     model: string;

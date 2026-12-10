@@ -13,7 +13,8 @@
  *   tier×ratio table — 1K/1.5K/2K on 5.0 pro/flash (the default since the
  *   2026-11-24 retirement of 5.0/5.0 lite), 2K/3K/4K on the earlier models.
  * - dashscope (qwen-image-3.0): free pixels within 512*512–2048*2048, ratio
- *   1:8–8:1; no quality parameter.
+ *   1:8–8:1; no quality parameter. Studio offers 512 / 1K / 2K; 1K keeps the
+ *   historical mid size and `standard` is accepted as that same tier.
  * - xai (grok-imagine-image-2.0): NO size parameter at all — aspect_ratio (15
  *   values incl. auto) + resolution 1k/2k.
  * - zhipu (glm-image): 7 recommended sizes (32-divisible, ≤2^22 px); quality

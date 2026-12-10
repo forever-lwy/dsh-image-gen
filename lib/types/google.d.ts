@@ -1,12 +1,13 @@
 /** Google Gemini Interactions and opt-in generateContent adapters. */
 import type { ImageMediaType } from '@deepseek-ai/dsh-attachment';
 import type { AspectRatio, ImageSize } from './config.js';
+import type { WithProviderTransport } from './provider-transport.js';
 /** Image bytes returned before Attachment persistence. */
 export interface GeneratedImage {
     data: Uint8Array;
     mediaType: ImageMediaType;
 }
-interface GoogleRequestBase {
+interface GoogleRequestBase extends WithProviderTransport {
     apiKey: string;
     endpoint: string;
     native?: boolean;

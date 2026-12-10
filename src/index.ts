@@ -7,6 +7,7 @@ import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { SettingsForms } from '@deepseek-ai/dsh-settings'
 import { defineTool, type ToolResult } from '@deepseek-ai/dsh-tools'
 import { Config, migrateOpenAICompatConfig, resolveProvider, selectComfyUIWorkflow, withOpenAICompatChannel, withProviderOverrides, type AspectRatio, type ImageSize } from './config.js'
+import { providerTransport } from './provider-transport.js'
 import { withGenerationTimeout } from './generation-timeout.js'
 import { requireApiKey, resolveApiKey } from './credentials.js'
 import { CanvasMirror } from './canvas-state.js'
@@ -46,6 +47,7 @@ import { xaiToolParameters } from './xai-params.js'
 import { compatRequestQuality, gifRequestFields, officialQualityOptions, outputRequestFields, validateGifFrameSize, validateOfficialSize } from './openai-output.js'
 import { gifFrameDurationMs, readGifInfo } from './gif-info.js'
 import { imageToolContext } from './image-tool-context.js'
+import { CLOUD_CAPABILITIES } from './capabilities.js'
 import { resolveWebAdmission, withWebAdmission, type WebAdmission } from './web-route.js'
 
 export { Config } from './config.js'
@@ -100,6 +102,18 @@ function comfyUIFrame(workflowName: string, slots: { size: boolean }, args: { si
       : {}
   }
   return { size: comfyUIRequestedSize(args.size, args.aspect_ratio) ?? { ...COMFYUI_DEFAULT_SIZE } }
+}
+
+const dashScopeRatios = CLOUD_CAPABILITIES.dashscope.ratioOptions.map(option => option.value)
+
+function dashScopeChatSize(args: { size?: string; aspect_ratio?: string }, fallbackSize: string): string {
+  if (args.size !== undefined) return args.size
+  const ratio = args.aspect_ratio
+  if (ratio === undefined) return fallbackSize
+  if (!dashScopeRatios.includes(ratio)) {
+    throw new Error(`DashScope does not support aspect_ratio "${ratio}". Supported ratios: ${dashScopeRatios.join(', ')}. Use size for explicit pixel dimensions.`)
+  }
+  return CLOUD_CAPABILITIES.dashscope.sizeFor?.(ratio, '1K') ?? fallbackSize
 }
 
 /** Capped prompt hits for the find_inspiration tool; `total` counts all matches. */
@@ -191,7 +205,7 @@ const imageOptionParameters = {
   provider: { type: 'string', enum: ['google', 'openai', 'openai-compat', 'seedream', 'dashscope', 'xai', 'zhipu', 'comfyui', 'chatgpt-sub', 'grok-sub', 'google-sub'], description: 'OMIT unless the user explicitly requests a specific provider; never guess one.' },
   model: { type: 'string', description: 'OMIT unless the user explicitly requests a specific model.' },
   channel: { type: 'string', description: 'provider=openai-compat channel id; omit for the active channel.' },
-  aspect_ratio: { type: 'string', enum: ['1:1', '3:2', '2:3', '4:3', '3:4', '4:5', '5:4', '16:9', '9:16', '21:9'], description: 'Gemini, Grok, subscriptions, openai-compat, ComfyUI {{width}}/{{height}}. Not with size.' },
+  aspect_ratio: { type: 'string', enum: ['1:1', '3:2', '2:3', '4:3', '3:4', '4:5', '5:4', '16:9', '9:16', '21:9'], description: 'Gemini, Grok, subscriptions, openai-compat, DashScope (1K), ComfyUI {{width}}/{{height}}. Omit size.' },
   image_size: { type: 'string', enum: ['1K', '2K', '4K'], description: 'Gemini; Grok and grok-sub 1K/2K; google-sub 1K/4K; never chatgpt-sub.' },
   size: { type: 'string', description: 'WIDTHxHEIGHT or size tier for OpenAI, Seedream, DashScope (also Grok, ComfyUI frame). Not with aspect_ratio.' },
   quality: { type: 'string', description: 'OpenAI or compatible quality, e.g. low, medium, high.' },
@@ -270,7 +284,11 @@ export function apply(ctx: Context, config: Config = {}): void {
   const canvasMirror = new CanvasMirror()
   // Subscription image accounts: login flows, blob storage, refresh, and the
   // vendor wire calls. One instance per application; tokens stay host-side.
-  const subscriptionManager = new SubscriptionManager(ctx)
+  const subscriptionManager = new SubscriptionManager(ctx, provider => providerTransport(current().providerProxies, provider)?.fetch ?? fetch)
+  // The loopback catch server used to outlive disable for up to 10 minutes
+  // and keep the vendor port (ChatGPT 1455, Grok 56121, Antigravity 51121).
+  // Unload awaits close so a re-enabled login can bind the same port. (#191)
+  ctx.effect(() => () => subscriptionManager.dispose(), 'dsh-image-gen: subscription oauth loopback')
   // Prompt contexts are synchronous, while credential and login reads are not.
   let configuredImageProviders: readonly string[] | undefined
   let imageContextRevision = 0
@@ -474,7 +492,10 @@ export function apply(ctx: Context, config: Config = {}): void {
   // model reads it through the canvas tool instead.
   ctx.inject(['systemPrompt'], (promptCtx: Context) => {
     void refreshImageToolContext()
-    ctx.inject(['credentials'], credentialCtx => {
+    // Child of the systemPrompt fiber: a prompt restart disposes these
+    // listeners with it. Injecting them on the plugin root would leave a
+    // copy behind on every restart that is not cascaded by `tools`.
+    promptCtx.inject(['credentials'], credentialCtx => {
       credentialCtx.on('credentials/reference-updated', () => { void refreshImageToolContext() })
       credentialCtx.on('credentials/record-updated', () => { void refreshImageToolContext() })
     })
@@ -531,6 +552,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     const cleaned = cleanImageToolArgs(rawArgs)
     const requestConfig = configForToolCall(current(), providerOverrideOf(cleaned.provider), cleaned.channel)
     const active = resolveProvider(withProviderOverrides(requestConfig, providerOverrideOf(cleaned.provider), cleaned.model))
+    const transport = providerTransport(requestConfig.providerProxies, active.provider)
     const args = dropForeignOutputFields(cleaned, active.provider)
     assertGifProvider(args, active.provider)
     if (args.background !== undefined) {
@@ -544,7 +566,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       const frame = comfyUIFrame(workflow.name, slots, args)
       const generated = await generateComfyUIImage({
         baseURL: active.baseURL,
-        workflowJson: workflow.json,
+        transport, workflowJson: workflow.json,
         prompt: mergeComfyUIPrompt(workflow.presetPrompt, args.prompt),
         timeoutMs: active.timeoutMs,
         maxBytes: ctx.attachments.imageLimits.maxImageBytes,
@@ -572,17 +594,17 @@ export function apply(ctx: Context, config: Config = {}): void {
     if (active.provider === 'google') {
       const aspectRatio = (args.aspect_ratio ?? active.aspectRatio) as AspectRatio
       const imageSize = (args.image_size ?? active.imageSize) as ImageSize
-      const generated = await runCloud(signal => generateGoogleImage({ apiKey: credential, endpoint: active.endpoint, native: active.native, model: active.model, prompt: args.prompt, aspectRatio, imageSize, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal }))
+      const generated = await runCloud(signal => generateGoogleImage({ transport, apiKey: credential, endpoint: active.endpoint, native: active.native, model: active.model, prompt: args.prompt, aspectRatio, imageSize, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal }))
       return saveGenerated(ctx, generated, active.provider, active.model, `${aspectRatio}, ${imageSize}`, current(), exec, knownWorkspaceRoots)
     }
     if (active.provider === 'dashscope') {
-      const size = args.size ?? active.imageSize
-      const generated = await runCloud(signal => generateDashScopeImage({ strictImageDownloads: current().strictImageDownloads === true, apiKey: credential, endpoint: active.endpoint, model: active.model, prompt: args.prompt, size, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal }))
+      const size = dashScopeChatSize(args, active.imageSize)
+      const generated = await runCloud(signal => generateDashScopeImage({ transport, strictImageDownloads: requestConfig.strictImageDownloads === true, apiKey: credential, endpoint: active.endpoint, model: active.model, prompt: args.prompt, size, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal }))
       return saveGenerated(ctx, generated, active.provider, active.model, size, current(), exec, knownWorkspaceRoots)
     }
     if (active.provider === 'xai') {
       const extraBody = xaiToolParameters({ ...(args.aspect_ratio !== undefined ? { aspectRatio: args.aspect_ratio } : {}), ...(args.image_size !== undefined ? { imageSize: args.image_size } : {}), ...(args.size !== undefined ? { size: args.size } : {}) })
-      const generated = await runCloud(signal => generateOpenAICompatibleImage({ strictImageDownloads: current().strictImageDownloads === true, provider: 'xai', apiKey: credential, baseURL: active.baseURL, model: active.model, prompt: args.prompt, extraBody, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal }))
+      const generated = await runCloud(signal => generateOpenAICompatibleImage({ transport, strictImageDownloads: requestConfig.strictImageDownloads === true, provider: 'xai', apiKey: credential, baseURL: active.baseURL, model: active.model, prompt: args.prompt, extraBody, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal }))
       return saveGenerated(ctx, generated, active.provider, active.model, extraBody.aspect_ratio ?? 'auto', current(), exec, knownWorkspaceRoots)
     }
     // GIF fields ride the same extraBody channel as the relay extras, merged
@@ -648,7 +670,8 @@ export function apply(ctx: Context, config: Config = {}): void {
     const extraBody = mergedExtras !== undefined ? { ...mergedExtras, ...outputFields } : Object.keys(outputFields).length === 0 ? undefined : outputFields
     const asyncTask = active.provider === 'openai-compat' && active.editFormat === 'modelscopeAsync'
     const generated = await runCloud(signal => generateOpenAICompatibleImage({
-      strictImageDownloads: current().strictImageDownloads === true,
+      transport,
+      strictImageDownloads: requestConfig.strictImageDownloads === true,
       provider: active.provider,
       apiKey: credential,
       baseURL: active.baseURL,
@@ -795,6 +818,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       const cleaned = cleanImageToolArgs(rawArgs)
       const requestConfig = configForToolCall(current(), providerOverrideOf(cleaned.provider), cleaned.channel)
       const active = resolveProvider(withProviderOverrides(requestConfig, providerOverrideOf(cleaned.provider), cleaned.model, 'edit'))
+      const transport = providerTransport(requestConfig.providerProxies, active.provider)
       const args = dropForeignOutputFields(cleaned, active.provider)
       assertGifProvider(args, active.provider)
       if (args.background !== undefined) {
@@ -838,7 +862,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         const frame = comfyUIFrame(workflow.name, slots, args)
         const generated = await editComfyUIImage({
           baseURL: active.baseURL,
-          workflowJson: workflow.json,
+          transport, workflowJson: workflow.json,
           prompt: mergeComfyUIPrompt(workflow.presetPrompt, args.prompt),
           sourceImages: sourceImages.map(image => ({ data: image.data, mediaType: image.mediaType })),
           timeoutMs: active.timeoutMs,
@@ -869,11 +893,11 @@ export function apply(ctx: Context, config: Config = {}): void {
       if (active.provider === 'google') {
         const aspectRatio = (args.aspect_ratio ?? active.aspectRatio) as AspectRatio
         const imageSize = (args.image_size ?? active.imageSize) as ImageSize
-        const generated = await editGoogleImage({ apiKey: credential, endpoint: active.endpoint, native: active.native, model: active.model, prompt: args.prompt, sourceImages, aspectRatio, imageSize, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal: exec.signal })
+        const generated = await editGoogleImage({ transport, apiKey: credential, endpoint: active.endpoint, native: active.native, model: active.model, prompt: args.prompt, sourceImages, aspectRatio, imageSize, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal: exec.signal })
         return saveGenerated(ctx, generated, active.provider, active.model, `${aspectRatio}, ${imageSize}`, current(), exec, knownWorkspaceRoots)
       }
 
-      const size = args.size ?? active.imageSize
+      const size = active.provider === 'dashscope' ? dashScopeChatSize(args, active.imageSize) : args.size ?? active.imageSize
       if (active.provider === 'openai' || active.provider === 'openai-compat' || active.provider === 'xai' || active.provider === 'zhipu') {
         // Only the per-call parameters select a GIF edit: channel extras are
         // generation-only. As for generation, a GIF without an explicit size
@@ -892,7 +916,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         const quality = active.provider === 'openai-compat' ? compatRequestQuality(requestConfig, args.quality) : active.provider === 'openai' ? args.quality : undefined
         if (active.provider === 'openai' && quality !== undefined && !officialQualityOptions(active.model).some(option => option.value === quality)) throw new Error('该 OpenAI 模型不支持所选生成质量')
         const xaiExtraBody = active.provider === 'xai' ? xaiToolParameters({ ...(args.aspect_ratio !== undefined ? { aspectRatio: args.aspect_ratio } : {}), ...(args.image_size !== undefined ? { imageSize: args.image_size } : {}), ...(args.size !== undefined ? { size: args.size } : {}) }) : undefined
-        const editRequest = { strictImageDownloads: current().strictImageDownloads === true, apiKey: credential, baseURL: active.baseURL, model: active.model, prompt: args.prompt, sourceImages, ...(active.provider === 'xai' || editSize === undefined ? {} : { size: editSize }), ...(quality === undefined ? {} : { quality }), maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal: exec.signal, ...(editExtraBody === undefined ? {} : { extraBody: editExtraBody }), ...(active.provider === 'openai-compat' ? { editFormat: active.editFormat, editExtra: active.editExtra, editSizeMode: requestConfig.openaiCompatEditSizeMode ?? 'auto', editResponseFormat: 'auto' as const, onResponseFormatRetry: (status: number) => { ctx.logger.warn('dsh-image-gen: openai-compatible relay rejected response_format=b64_json (' + String(status) + '); retrying without it') } } : active.provider === 'xai' ? { editFormat: 'xaiJson' as const, ...(xaiExtraBody === undefined ? {} : { extraBody: xaiExtraBody }) } : {}) }
+        const editRequest = { transport, strictImageDownloads: requestConfig.strictImageDownloads === true, apiKey: credential, baseURL: active.baseURL, model: active.model, prompt: args.prompt, sourceImages, ...(active.provider === 'xai' || editSize === undefined ? {} : { size: editSize }), ...(quality === undefined ? {} : { quality }), maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal: exec.signal, ...(editExtraBody === undefined ? {} : { extraBody: editExtraBody }), ...(active.provider === 'openai-compat' ? { editFormat: active.editFormat, editExtra: active.editExtra, editSizeMode: requestConfig.openaiCompatEditSizeMode ?? 'auto', editResponseFormat: 'auto' as const, onResponseFormatRetry: (status: number) => { ctx.logger.warn('dsh-image-gen: openai-compatible relay rejected response_format=b64_json (' + String(status) + '); retrying without it') } } : active.provider === 'xai' ? { editFormat: 'xaiJson' as const, ...(xaiExtraBody === undefined ? {} : { extraBody: xaiExtraBody }) } : {}) }
         // ModelScope edits poll for minutes, so the configured cloud timeout
         // must bound them exactly like generation (#143 review). Other edit
         // formats are single synchronous requests and stay unchanged.
@@ -904,10 +928,10 @@ export function apply(ctx: Context, config: Config = {}): void {
         return active.provider === 'openai-compat' ? { ...value, channel: resolveOpenAICompatChannel(requestConfig, args.channel).id } : value
       }
       if (active.provider === 'seedream') {
-        const generated = await editSeedreamImage({ strictImageDownloads: current().strictImageDownloads === true, apiKey: credential, baseURL: active.baseURL, model: active.model, prompt: args.prompt, sourceImages, size, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal: exec.signal, arkOptions: active.arkOptions })
+        const generated = await editSeedreamImage({ transport, strictImageDownloads: requestConfig.strictImageDownloads === true, apiKey: credential, baseURL: active.baseURL, model: active.model, prompt: args.prompt, sourceImages, size, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal: exec.signal, arkOptions: active.arkOptions })
         return saveGenerated(ctx, generated, active.provider, active.model, size, current(), exec, knownWorkspaceRoots)
       }
-      const generated = await editDashScopeImage({ strictImageDownloads: current().strictImageDownloads === true, apiKey: credential, endpoint: active.endpoint, model: active.model, prompt: args.prompt, sourceImages, size, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal: exec.signal })
+      const generated = await editDashScopeImage({ transport, strictImageDownloads: requestConfig.strictImageDownloads === true, apiKey: credential, endpoint: active.endpoint, model: active.model, prompt: args.prompt, sourceImages, size, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal: exec.signal })
       return saveGenerated(ctx, generated, active.provider, active.model, size, current(), exec, knownWorkspaceRoots)
     },
     presentResult: (_args, result) => imagePresentation(result),
@@ -953,10 +977,11 @@ export function apply(ctx: Context, config: Config = {}): void {
       // One call returns up to 100 images, so it gets the long (GIF) budget; the
       // downloads that follow are timed per file, never against this budget.
       return decomposeSeedreamLayers({
-        source: references[0], model: active.model, baseURL: active.baseURL, apiKey,
+        source: references[0], model: active.model, baseURL: active.baseURL, apiKey, transport: providerTransport(config.providerProxies, 'seedream'),
         prompt: args.prompt, size: args.size, maxImages: args.max_images, watermark: active.arkOptions.watermark ?? true,
         requestTimeoutMs: cloudTimeoutFor(config.cloudTimeoutMs, true),
         workspaceRoot, folder: config.workspaceFolder, maxBytes, signal: exec.signal,
+        strictImageDownloads: config.strictImageDownloads === true,
       })
     },
   }))

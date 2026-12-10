@@ -1,5 +1,6 @@
+import { type WithProviderTransport } from './provider-transport.js';
 import { type ResolvedReferenceImage } from './reference-image.js';
-interface LayerInput {
+interface LayerInput extends WithProviderTransport {
     source: ResolvedReferenceImage;
     model: string;
     apiKey: string;
@@ -15,6 +16,11 @@ interface LayerInput {
     folder?: string | undefined;
     maxBytes: number;
     signal: AbortSignal;
+    /**
+     * `strictImageDownloads`: pin each layer download to a validated public address.
+     * Off (the default), layers download like every other provider result.
+     */
+    strictImageDownloads?: boolean | undefined;
 }
 export interface LayerResult {
     directory: string;
