@@ -57,7 +57,11 @@ describe('canvas tool', () => {
     const ctx = {
       tools: { register: vi.fn() }, effect: (setup: () => unknown) => setup(), credentials: { resolve: vi.fn() },
       inject: (services: string[], callback: (owner: unknown) => void) => {
-        if (services.includes('systemPrompt')) callback({ effect: (setup: () => unknown) => setup(), systemPrompt: { context: (item: { name: string }) => { contexts.push(item); return () => {} } } })
+        if (services.includes('systemPrompt')) callback({
+          effect: (setup: () => unknown) => setup(),
+          inject: vi.fn(),
+          systemPrompt: { context: (item: { name: string }) => { contexts.push(item); return () => {} } },
+        })
       },
       attachments: { imageLimits: { maxImageBytes: 1024, mediaTypes: ['image/png'] }, readImage: vi.fn(), saveImage: vi.fn() },
       logger: { warn: vi.fn() },

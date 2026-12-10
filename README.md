@@ -1,5 +1,6 @@
-> **这是 [shanliuling/dsh-image-gen](https://github.com/shanliuling/dsh-image-gen) 的 fork**，包名为 `@forever-lwy/dsh-image-gen`，安装来源为 `github:forever-lwy/dsh-image-gen`（默认分支 `release` 存放预构建版本）。版本号为上游 `x.y.(patch×100+N)`，本版 0.12.302 基于上游 0.12.3。与上游的差异：
+> **这是 [shanliuling/dsh-image-gen](https://github.com/shanliuling/dsh-image-gen) 的 fork**，包名为 `@forever-lwy/dsh-image-gen`，安装来源为 `github:forever-lwy/dsh-image-gen`（默认分支 `release` 存放预构建版本）。版本号为上游 `x.y.(patch×100+N)`，本版 0.12.701 基于上游 0.12.7。与上游的差异：
 >
+> - 0.12.701 支持为各图片供应商设置代理、按宽高比生成通义万相图片，工作台可在切换视图后恢复表单并自动保存单张结果。
 > - 点击聊天、图库或工作台单图预览中的图片即可全屏查看。用滚轮、双指或「＋／－」缩放，放大后可拖动查看细节。「1:1」按原图像素显示，「适应窗口」恢复整图。
 > - 0.12.301 同步上游 0.12.3，支持 ModelScope 异步生图、Seedream 分层导出、透明背景，以及按需画布的 tldraw 授权配置。
 > - 针对 DSH `0.2.2-rc.5` 构建与验证，设置统一走 `configForms`，删除旧 `settingsScope` / `installSection` 桥接；历史图片和配置迁移继续保留。
@@ -138,6 +139,10 @@ pnpm dsh plugin --profile web add ./dsh-image-gen
 </details>
 
 ### 2. 配置 Provider
+
+展开插件设置中的 **「各 Provider 的代理」**（默认折叠）。列表默认只显示已配置的 Provider，也可切换「未配置」或「全部」。每个 Provider 可独立选择：**继承宿主**（默认，保持原有网络行为）、**直连**（不使用 DSH 的应用层代理）、**使用代理**（填写 DSH Host 可访问的 `http://`、`https://` 或 `socks5://` 地址，如 `http://127.0.0.1:7890`）。地址不能包含用户名、密码、路径或查询参数。OpenAI 兼容 Provider 的所有中转渠道使用同一设置；对话模型的代理不受影响。保存后可用「测试连接」验证云端或 ComfyUI；订阅 Provider 的连接检查仅显示登录状态。
+
+代理用于该 Provider 的 API、任务轮询、模型列表及普通结果下载。订阅登录的浏览器页面仍使用浏览器自己的网络设置。严格下载必须直连校验；配置显式代理时，严格的 URL 下载会明确报错，不会绕过代理或降低校验。Seedream 图层拆分的图层下载同样遵守 `strictImageDownloads`：默认按普通结果下载，可走显式代理；开启后改为严格下载，不支持显式代理。
 
 重启 DSH 后，点击左侧边栏的 **「插件」** 图标打开插件面板，在 **「已安装」** 分区点击 **dsh-image-gen**，进入插件详情页即可看到「图像生成」配置表单：
 
@@ -393,7 +398,7 @@ pnpm dsh plugin --profile web add ./dsh-image-gen
 - **BYOK**：API Key 通过 DSH Credentials 服务保存，设置页不会回显 Key 明文。
 - **订阅登录**：订阅账号令牌经你授权登录后保存于 DSH Credentials，与 API Key 完全隔离，浏览器侧不接触令牌。
 - **云端请求**：Prompt 与本次使用的参考图会发送给所选 Provider，请遵守对应服务条款。
-- **上游图片下载**：沿用宿主已有的网络和代理配置，不额外拦截 Fake-IP、内网或回环地址。当前未提供完整的 SSRF 目标限制。
+- **上游图片下载**：普通下载使用该 Provider 的代理设置，默认继承宿主网络；不额外拦截 Fake-IP、内网或回环地址。需要校验公网目的地时可开启 `strictImageDownloads`，其适用范围见上文。
 - **本地 ComfyUI**：请求发送到用户配置的 ComfyUI 地址。
 - **工作区文件**：开启工作区保存后，对话结果会落盘；Studio 仅保存用户选中的候选图。
 - **GIF 原图**：动图结果的原始文件另存于原图保险库（`vaultEnabled` 可关闭），供卡片播放与导出，随图库删除一并清理。
