@@ -18,7 +18,7 @@ export interface SettingsScope<T> {
 import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
-import type {} from '@deepseek-ai/dsh-client-ui-settings-plugins/client'
+import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type {} from '@deepseek-ai/dsh-client-ui-tool/client'
 import {
   currentSeedreamModel,
@@ -175,7 +175,7 @@ interface SettingsFace {
   locale?: LocaleService | undefined
   credentialEvents?: CredentialEvents | undefined
 }
-type SettingsCardProps = PropsRuntime<'settings.plugins.tab'> & InjectFace<SettingsFace>
+type SettingsCardProps = PropsRuntime<'plugins.bundle.config'> & InjectFace<SettingsFace>
 type SlotInject = (key: string, factory: () => () => void) => void
 
 interface ModernUiConversation {
