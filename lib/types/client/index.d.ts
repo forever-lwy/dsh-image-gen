@@ -99,7 +99,7 @@ interface SettingsFace {
     locale?: LocaleService | undefined;
     credentialEvents?: CredentialEvents | undefined;
 }
-type SettingsCardProps = PropsRuntime<'settings.plugins.tab'> & InjectFace<SettingsFace>;
+type SettingsCardProps = PropsRuntime<'plugins.bundle.config'> & InjectFace<SettingsFace>;
 /** Current DSH serves live settings by the Loader entry id through configForms. */
 export declare const inject: string[];
 /** Mount the settings card, generated-image card, and native conversation gallery view. */

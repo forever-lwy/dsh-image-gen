@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { thumbUrlFor } from '../src/shared.js'
-import { serveThumb } from '../src/thumb-route.js'
+import { galleryImageTarget, serveThumb } from '../src/thumb-route.js'
 
 class FakeResponse {
   chunks: Buffer[] = []
@@ -61,15 +61,16 @@ describe('thumbnail route', () => {
     expect(res.headers['cache-control']).toContain('immutable')
     expect(res.headers.etag).toBe('"' + VARIANT.variantId + '"')
     expect(res.body().toString()).toBe('webp-bytes')
-    expect(readImageRequest).toHaveBeenCalledWith(REF, { width: 320, height: 320, maxBytes: 96 * 1024 })
+    expect(readImageRequest).toHaveBeenCalledWith(REF, galleryImageTarget())
+    expect(readImageRequest).toHaveBeenCalledWith(REF, { width: 320, height: 320, maxBytes: 96 * 1024, maxImageBytes: 96 * 1024, imageTargetBytes: 96 * 1024 })
   })
 
   it('clamps the requested width', async () => {
     const readImageRequest = vi.fn(async () => VARIANT)
     await serveThumb(getRequest(thumbUrlFor(REF, 4096)), new FakeResponse() as unknown as ServerResponse, { readImageRequest })
-    expect(readImageRequest).toHaveBeenCalledWith(REF, { width: 1024, height: 1024, maxBytes: 96 * 1024 })
+    expect(readImageRequest).toHaveBeenCalledWith(REF, { width: 1024, height: 1024, maxBytes: 96 * 1024, maxImageBytes: 96 * 1024, imageTargetBytes: 96 * 1024 })
     await serveThumb(getRequest(thumbUrlFor(REF, 1)), new FakeResponse() as unknown as ServerResponse, { readImageRequest })
-    expect(readImageRequest).toHaveBeenLastCalledWith(REF, { width: 64, height: 64, maxBytes: 96 * 1024 })
+    expect(readImageRequest).toHaveBeenLastCalledWith(REF, { width: 64, height: 64, maxBytes: 96 * 1024, maxImageBytes: 96 * 1024, imageTargetBytes: 96 * 1024 })
   })
 
   it('answers 304 when the variant ETag matches', async () => {

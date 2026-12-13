@@ -1,9 +1,9 @@
-> **这是 [shanliuling/dsh-image-gen](https://github.com/shanliuling/dsh-image-gen) 的 fork**，包名为 `@forever-lwy/dsh-image-gen`，安装来源为 `github:forever-lwy/dsh-image-gen`（默认分支 `release` 存放预构建版本）。版本号为上游 `x.y.(patch×100+N)`，本版 0.12.701 基于上游 0.12.7。与上游的差异：
+> **这是 [shanliuling/dsh-image-gen](https://github.com/shanliuling/dsh-image-gen) 的 fork**，包名为 `@forever-lwy/dsh-image-gen`，安装来源为 `github:forever-lwy/dsh-image-gen`（默认分支 `release` 存放预构建版本）。版本号为上游 `x.y.(patch×100+N)`，本版 0.12.702 基于上游 0.12.7。与上游的差异：
 >
 > - 0.12.701 支持为各图片供应商设置代理、按宽高比生成通义万相图片，工作台可在切换视图后恢复表单并自动保存单张结果。
 > - 点击聊天、图库或工作台单图预览中的图片即可全屏查看。用滚轮、双指或「＋／－」缩放，放大后可拖动查看细节。「1:1」按原图像素显示，「适应窗口」恢复整图。
 > - 0.12.301 同步上游 0.12.3，支持 ModelScope 异步生图、Seedream 分层导出、透明背景，以及按需画布的 tldraw 授权配置。
-> - 针对 DSH `0.2.2-rc.5` 构建与验证，设置统一走 `configForms`，删除旧 `settingsScope` / `installSection` 桥接；历史图片和配置迁移继续保留。
+> - 按 DSH `0.2.2-rc.5` 构建，兼容 `0.3.0-rc.1` 的图库缩略图、预览和导入预热接口。设置页使用插件管理器的 `plugins.bundle.config` 槽位和 `configForms`，保留历史图片和配置迁移。
 > - tldraw 无限画布拆为按需加载的 `client.canvas.js`，首次显示画布时才下载；主包从约 5.1MB 降到约 0.8MB。
 > - `canvas_state` 与 `view_canvas` 合并为一个 `canvas` 工具（`action: state | view`）。
 > - `generate_image`、`generate_images`、`edit_image` 的共享选项说明压缩为一句话，各 provider 细则由系统提示中的默认值说明和参数校验报错给出；订阅参数规则只在启用订阅渠道时出现。三个工具定义从约 12.6KB 降到约 7.3KB，参数与行为不变。

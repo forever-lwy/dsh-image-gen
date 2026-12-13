@@ -8,7 +8,7 @@ import { decodeImageRef } from './shared.js'
 export interface ThumbRouteDeps {
   readImageRequest(
     ref: ImageAttachmentRef,
-    target: { width: number; height: number; maxBytes: number },
+    target: ReturnType<typeof galleryImageTarget>,
     signal?: AbortSignal,
   ): Promise<{ variantId: string; data: Uint8Array; mediaType: ImageAttachmentRef['mediaType'] }>
 }
@@ -42,6 +42,12 @@ const PREVIEW: VariantConfig = {
   unavailableCode: 'preview-unavailable',
 }
 
+/** Keep the same cache target for imports and gallery reads. DSH 0.2 uses
+ * maxBytes, while 0.3 requires both a hard limit and an encoding target. */
+export function galleryImageTarget(width = THUMB.defaultWidth, maxBytes = THUMB.maxBytes) {
+  return { width, height: width, maxBytes, maxImageBytes: maxBytes, imageTargetBytes: maxBytes }
+}
+
 /**
  * Serve one downscaled, cached thumbnail.
  *
@@ -72,7 +78,7 @@ async function serveVariant(req: IncomingMessage, res: ServerResponse, deps: Thu
     : config.defaultWidth
 
   try {
-    const variant = await deps.readImageRequest(attachment, { width, height: width, maxBytes: config.maxBytes })
+    const variant = await deps.readImageRequest(attachment, galleryImageTarget(width, config.maxBytes))
     const etag = '"' + String(variant.variantId) + '"'
     const headers = {
       'cache-control': 'private, max-age=31536000, immutable',
