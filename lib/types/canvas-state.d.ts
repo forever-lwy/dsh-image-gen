@@ -10,7 +10,7 @@
  * own session-scratch semantics.
  */
 import type { ImageMediaType } from '@deepseek-ai/dsh-attachment';
-import type { CanvasNodeSummary, CanvasStatePush } from './shared.js';
+import type { CanvasEdgeSummary, CanvasNodeSummary, CanvasStatePush } from './shared.js';
 /**
  * Decoded selection screenshot held in memory only. Nothing touches the
  * durable attachment store until a tool actually consumes it: most
@@ -25,9 +25,12 @@ export interface CanvasSelectionImage {
 /** Server-side view of one client push after validation. */
 export interface CanvasMirrorEntry {
     clientInstance: string;
+    workspaceId?: string;
     connected: true;
     nodeCount: number;
     nodes: readonly CanvasNodeSummary[];
+    edgeCount: number;
+    edges: readonly CanvasEdgeSummary[];
     selectionCount: number;
     selectionKinds: readonly string[];
     /** Capped identity list of the selected shapes (name, attachment id, ...). */
@@ -66,12 +69,18 @@ export declare class CanvasMirror {
      * still view them while unrelated canvas edits keep flowing in.
      */
     apply(push: CanvasStatePush, selectionImage?: CanvasSelectionImage): void;
-    /** The freshest connected canvas entry, or undefined. */
-    latest(): CanvasMirrorEntry | undefined;
+    /**
+     * The freshest connected canvas entry. When `workspaceId` is supplied,
+     * prefers the freshest entry matching that workspace and falls back to the
+     * global freshest entry if none carries a matching workspaceId.
+     */
+    latest(workspaceId?: string): CanvasMirrorEntry | undefined;
     /** The in-memory selection screenshot of the freshest canvas, if present. */
     latestSelectionImage(): CanvasSelectionImage | undefined;
     /** Whether any canvas instance is currently connected. */
     connected(): boolean;
+    /** Whether this browser instance currently has a connected entry. */
+    has(clientInstance: string): boolean;
     /**
      * Compact one-screen digest of the canvas for the system prompt and tools.
      * Evaluated per call so the "updated N ago" line stays current between pushes.

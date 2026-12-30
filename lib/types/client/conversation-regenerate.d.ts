@@ -1,3 +1,4 @@
+import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment';
 import { type GifOutputRequest, type StudioGenerateRequest, type StudioWatermark } from '../shared.js';
 import { type GifInfo } from '../gif-info.js';
 export interface RegeneratableImage {
@@ -13,7 +14,9 @@ export declare function conversationRegenerateRequest(image: RegeneratableImage,
     resolution?: string | undefined;
     generationQuality?: string | undefined;
     watermark?: StudioWatermark | undefined;
-} | undefined): StudioGenerateRequest;
+} | undefined, source?: ImageAttachmentRef): StudioGenerateRequest;
+/** Studio accepts GIF output only on OpenAI routes, even when a subscription can edit a GIF in chat. */
+export declare function canRegenerateProvider(provider: string, animated?: boolean): boolean;
 /**
  * Ask for a GIF again, keeping whichever of the current animation's frame
  * count, frame delay and frame size the provider contract accepts; an imported

@@ -173,6 +173,15 @@ describe('canvas mirror digest', () => {
     expect(mirror.latest()?.selectionItems).toEqual([{ kind: 'image', name: 'monster', width: 1024, height: 1024 }])
   })
 
+  it('tracks whether a client instance is known', () => {
+    const mirror = new CanvasMirror()
+    expect(mirror.has('editor-1')).toBe(false)
+    mirror.apply(validPush())
+    expect(mirror.has('editor-1')).toBe(true)
+    mirror.apply({ clientInstance: 'editor-1', connected: false, nodeCount: 0, updatedAt: Date.now() })
+    expect(mirror.has('editor-1')).toBe(false)
+  })
+
   it('removes an instance on disconnect and prefers the freshest instance', () => {
     const mirror = new CanvasMirror()
     mirror.apply(validPush())
@@ -398,13 +407,36 @@ describe('canvas state route', () => {
 
   it('rejects wrong methods, content types, and cross-origin calls', async () => {
     await start()
-    expect((await fetch(serverUrl, { method: 'GET' })).status).toBe(405)
+    expect((await fetch(serverUrl, { method: 'PUT' })).status).toBe(405)
     expect((await fetch(serverUrl, { method: 'POST', body: 'x' })).status).toBe(415)
     expect((await fetch(serverUrl, {
       method: 'POST',
       headers: { 'content-type': 'application/json', origin: 'http://evil.example.com' },
       body: JSON.stringify(validPush()),
     })).status).toBe(403)
+  })
+
+  it('reports whether a heartbeat client instance is known', async () => {
+    await start()
+    const unknown = await fetch(`${serverUrl}?clientInstance=editor-1`)
+    expect(unknown.status).toBe(200)
+    expect(unknown.headers.get('cache-control')).toBe('no-store')
+    await expect(unknown.json()).resolves.toEqual({ known: false })
+
+    await fetch(serverUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(validPush()),
+    })
+    const known = await fetch(`${serverUrl}?clientInstance=editor-1`)
+    await expect(known.json()).resolves.toEqual({ known: true })
+  })
+
+  it('rejects malformed and cross-origin heartbeat checks', async () => {
+    await start()
+    expect((await fetch(serverUrl)).status).toBe(400)
+    expect((await fetch(`${serverUrl}?clientInstance=${'x'.repeat(65)}`)).status).toBe(400)
+    expect((await fetch(`${serverUrl}?clientInstance=editor-1`, { headers: { origin: 'http://evil.example.com' } })).status).toBe(403)
   })
 
   it('rejects invalid payloads and oversized screenshots', async () => {
@@ -424,5 +456,124 @@ describe('canvas state route', () => {
     })
     expect(huge.status).toBe(400)
     expect(mirror.latest()?.selectionImage).toBeUndefined()
+  })
+
+  it('calls onDisconnect hook when a canvas pushes connected=false', async () => {
+    const disconnected: string[] = []
+    mirror = new CanvasMirror()
+    server = createServer((req, res) => {
+      void serveCanvasState(req, res, {
+        ...deps(),
+        onDisconnect: clientInstance => disconnected.push(clientInstance),
+      }).catch(() => { res.statusCode = 500; res.end() })
+    })
+    await new Promise<void>(resolve => {
+      server.listen(0, '127.0.0.1', () => {
+        serverUrl = `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}`
+        resolve()
+      })
+    })
+    await fetch(serverUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(validPush()),
+    })
+    await fetch(serverUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ clientInstance: 'editor-1', connected: false, nodeCount: 0, updatedAt: Date.now() }),
+    })
+    expect(disconnected).toEqual(['editor-1'])
+  })
+})
+
+describe('canvas DAG topology state and digest', () => {
+  it('validates node IDs, prompt/video kinds, workflow edges, and workspaceId', () => {
+    const push = parseCanvasStatePush({
+      clientInstance: 'editor-dag',
+      workspaceId: 'ws-alpha',
+      connected: true,
+      nodeCount: 3,
+      nodes: [
+        { id: 'style-1', kind: 'prompt', name: 'Hero', text: 'silver armor', hasImage: true },
+        { id: 'img-1', kind: 'image', name: 'Shot 1 · 首帧', status: 'draft', ratio: '16:9', hasImage: false },
+        { id: 'vid-1', kind: 'video', name: 'Shot 1', status: 'idle', ratio: '16:9', seconds: '5', stale: true },
+      ],
+      edgeCount: 2,
+      edges: [
+        { id: 'edge-style-1->img-1', source: 'style-1', target: 'img-1', role: 'style' },
+        { id: 'edge-img-1->vid-1', source: 'img-1', target: 'vid-1', role: 'first' },
+      ],
+      updatedAt: Date.now(),
+    })
+    expect(push).toBeDefined()
+    expect(push?.workspaceId).toBe('ws-alpha')
+    expect(push?.edgeCount).toBe(2)
+    expect(push?.edges?.[1]).toEqual({ id: 'edge-img-1->vid-1', source: 'img-1', target: 'vid-1', role: 'first' })
+
+    // Invalid role or malformed boolean must reject the push
+    expect(parseCanvasStatePush({
+      clientInstance: 'editor-dag',
+      connected: true,
+      nodeCount: 0,
+      edges: [{ id: 'e1', source: 'a', target: 'b', role: 'teleport' }],
+      updatedAt: Date.now(),
+    })).toBeUndefined()
+    expect(parseCanvasStatePush({
+      clientInstance: 'editor-dag',
+      connected: true,
+      nodeCount: 1,
+      nodes: [{ id: 'vid-1', kind: 'video', stale: 'yes' }],
+      updatedAt: Date.now(),
+    })).toBeUndefined()
+  })
+
+  it('renders [nodeId] and Workflow edges in digest() and routes latest(workspaceId)', () => {
+    const mirror = new CanvasMirror()
+    mirror.apply(parseCanvasStatePush({
+      clientInstance: 'editor-ws-a',
+      workspaceId: 'ws-a',
+      connected: true,
+      nodeCount: 2,
+      nodes: [
+        { id: 'style-1', kind: 'prompt', name: 'Hero', text: 'red cape', hasImage: true },
+        { id: 'vid-1', kind: 'video', name: 'Shot 1', status: 'idle', ratio: '16:9', seconds: '5' },
+      ],
+      edgeCount: 1,
+      edges: [{ id: 'edge-style-1->vid-1', source: 'style-1', target: 'vid-1', role: 'style' }],
+      updatedAt: Date.now(),
+    })!)
+    mirror.apply(parseCanvasStatePush({
+      clientInstance: 'editor-ws-b',
+      workspaceId: 'ws-b',
+      connected: true,
+      nodeCount: 0,
+      updatedAt: Date.now(),
+    })!)
+
+    expect(mirror.latest('ws-a')?.clientInstance).toBe('editor-ws-a')
+    expect(mirror.latest('ws-b')?.clientInstance).toBe('editor-ws-b')
+    expect(mirror.latest('ws-unknown')?.clientInstance).toBe('editor-ws-b')
+
+    const digest = mirror.digest()
+    expect(digest).toContain('layout_canvas_storyboard')
+    mirror.apply(parseCanvasStatePush({
+      clientInstance: 'editor-ws-a',
+      workspaceId: 'ws-a',
+      connected: true,
+      nodeCount: 2,
+      nodes: [
+        { id: 'style-1', kind: 'prompt', name: 'Hero', text: 'red cape', hasImage: true },
+        { id: 'vid-1', kind: 'video', name: 'Shot 1', status: 'idle', ratio: '16:9', seconds: '5' },
+      ],
+      edgeCount: 1,
+      edges: [{ id: 'edge-style-1->vid-1', source: 'style-1', target: 'vid-1', role: 'style' }],
+      updatedAt: Date.now(),
+    })!)
+    const dagDigest = mirror.digest()
+    expect(dagDigest).toContain('[style-1] prompt (ref image) "Hero" "red cape"')
+    expect(dagDigest).toContain('[vid-1] video (idle 16:9 5s) "Shot 1"')
+    expect(dagDigest).toContain('Workflow edges (1):')
+    expect(dagDigest).toContain('[style-1] --style--> [vid-1]')
   })
 })

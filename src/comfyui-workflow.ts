@@ -1,5 +1,5 @@
 /** Pure ComfyUI API-workflow validation and placeholder injection. */
-import { MAX_COMFYUI_WORKFLOW_BYTES } from './shared.js'
+import { MAX_COMFYUI_WORKFLOW_BYTES, type ComfyUIWorkflowEntry } from './shared.js'
 
 export const COMFYUI_PROMPT_PLACEHOLDER = '{{prompt}}'
 export const COMFYUI_SEED_PLACEHOLDER = '{{seed}}'
@@ -27,6 +27,12 @@ const COMFYUI_RATIO_SIZES: Readonly<Record<string, { width: number; height: numb
   '21:9': { width: 1536, height: 640 },
 }
 
+/** Aspect ratios with a known pixel bucket, in picker order. */
+export const COMFYUI_ASPECT_RATIOS: readonly string[] = Object.keys(COMFYUI_RATIO_SIZES)
+
+/** Largest seed ComfyUI samplers accept from {{seed}} (32-bit unsigned). */
+export const COMFYUI_MAX_SEED = 0xFFFF_FFFF
+
 export interface ComfyUISize { width: number; height: number }
 
 /**
@@ -51,16 +57,65 @@ export function comfyUIRequestedSize(size: string | undefined, aspectRatio: stri
   return undefined
 }
 
-/** What a workflow can take from a call: how many source images, and whether a frame size. */
+/** What a workflow can take from a call: how many source images, whether a frame size, and whether a seed. */
 export interface ComfyUIWorkflowSlots {
   images: number
   size: boolean
+  /** True when some input holds {{seed}} (or the legacy %seed%); without it a seed changes nothing. */
+  seed: boolean
 }
 
 /** Inspect the placeholders of an imported workflow without preparing it. */
 export function comfyUIWorkflowSlots(workflowJson: string): ComfyUIWorkflowSlots {
   const workflow = parseWorkflow(workflowJson)
-  return { images: countImagePlaceholders(workflow), size: containsSizePlaceholder(workflow) }
+  return { images: countImagePlaceholders(workflow), size: containsSizePlaceholder(workflow), seed: containsSeedPlaceholder(workflow) }
+}
+
+export type VideoWorkflowStatus = 'video' | 'custom' | 'image-input' | 'no-video' | 'invalid'
+
+/** Inspect API nodes, never prompt text, metadata or file names. A custom saver
+ * cannot be verified offline, so the settings editor asks before importing it. */
+export function inspectVideoWorkflow(json: string): Exclude<VideoWorkflowStatus, 'invalid'> {
+  const workflow = parseWorkflow(json)
+  if (countImagePlaceholders(workflow)) return 'image-input'
+  let videoOutput = false
+  let knownOutput = false
+  let customOutput = false
+  for (const value of Object.values(workflow)) {
+    const node = record(value)
+    const inputs = record(node?.inputs)
+    if (typeof node?.class_type !== 'string' || !inputs) continue
+    const type = node.class_type.toLowerCase().replace(/[ _-]/g, '')
+    if (type === 'savevideo' || type === 'vhsvideocombine' || type === 'videocombine') {
+      knownOutput = true
+      const format = typeof inputs.format === 'string' ? inputs.format.toLowerCase().trim() : ''
+      if (inputs.save_output !== false && (!format || format === 'auto' || /(?:^|[-/])mp4$/.test(format))) videoOutput = true
+    } else if (['saveimage', 'previewimage', 'saveanimatedwebp', 'saveanimatedpng', 'savegif'].includes(type)) {
+      knownOutput = true
+    } else if (type && type !== 'cliptextencode') {
+      customOutput = true
+    }
+  }
+  if (videoOutput) return 'video'
+  return knownOutput && !customOutput ? 'no-video' : customOutput ? 'custom' : 'no-video'
+}
+
+// Settings re-render on each keystroke. Parse a saved workflow (up to 5 MB)
+// only when its JSON changes, and never retain a deleted workflow.
+const videoChecks = new WeakMap<ComfyUIWorkflowEntry, { json: string; status: VideoWorkflowStatus }>()
+
+export function videoWorkflowStatus(entry: ComfyUIWorkflowEntry): VideoWorkflowStatus {
+  const cached = videoChecks.get(entry)
+  if (cached && cached.json === entry.json) return cached.status
+  let status: VideoWorkflowStatus
+  try { status = inspectVideoWorkflow(entry.json) } catch { status = 'invalid' }
+  videoChecks.set(entry, { json: entry.json, status })
+  return status
+}
+
+export function usableVideoWorkflow(entry: ComfyUIWorkflowEntry): boolean {
+  const status = videoWorkflowStatus(entry)
+  return status === 'video' || status === 'custom'
 }
 
 /** Legacy single-percent placeholders from early releases, still accepted. */
@@ -201,6 +256,12 @@ function containsSizePlaceholder(value: unknown): boolean {
   if (typeof value === 'string') return value.includes(COMFYUI_WIDTH_PLACEHOLDER) || value.includes(COMFYUI_HEIGHT_PLACEHOLDER)
   if (Array.isArray(value)) return value.some(containsSizePlaceholder)
   return isRecord(value) && Object.values(value).some(containsSizePlaceholder)
+}
+
+function containsSeedPlaceholder(value: unknown): boolean {
+  if (typeof value === 'string') return value.includes(COMFYUI_SEED_PLACEHOLDER) || value.includes(LEGACY_SEED_PLACEHOLDER)
+  if (Array.isArray(value)) return value.some(containsSeedPlaceholder)
+  return isRecord(value) && Object.values(value).some(containsSeedPlaceholder)
 }
 
 function isImagePlaceholder(value: unknown): boolean {

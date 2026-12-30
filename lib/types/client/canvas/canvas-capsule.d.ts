@@ -1,0 +1,47 @@
+import { type FC } from 'react';
+import { type StudioConfigResponse, type VideoStudioState } from '../../shared.js';
+import { type ImageGenerationOptions, type VideoDraft } from './canvas-composer.js';
+import { type UiLanguage } from '../locale-language.js';
+import type { CanvasImageNode, CanvasImageNodeData, CanvasPromptNode, CanvasVideoNode, CanvasVideoNodeData } from './canvas-types.js';
+import { type ResolvedUpstreamInputs } from './canvas-video-workflow.js';
+import type { MediaPicker } from './canvas-dialog.js';
+export interface CanvasCapsuleProps {
+    storyEditorNode?: string | undefined;
+    onEditorOpened(): void;
+    picker: MediaPicker;
+    onCompare(nodeId: string | undefined, prompt: string, options: ImageGenerationOptions[]): void;
+    onOpenTasks(): void;
+    runningCount: number;
+    hidden: boolean;
+    lang: UiLanguage;
+    node: CanvasImageNode | CanvasVideoNode | CanvasPromptNode | undefined;
+    upstream: ResolvedUpstreamInputs | undefined;
+    allPromptNodes: readonly CanvasPromptNode[];
+    downstreamCount: number;
+    studioConfig: StudioConfigResponse | null;
+    videoChannels: VideoStudioState['channels'] | undefined;
+    defaultVideoSource: string | undefined;
+    selectedImageTarget: string;
+    onClearSelection(): void;
+    onCreateImage(prompt: string, options: ImageGenerationOptions): void;
+    onCreateVideo(draft: VideoDraft): void;
+    focusTrigger: number;
+    onUpdateImageNode(nodeId: string, patch: Partial<CanvasImageNodeData>): void;
+    onUpdateVideoNode(nodeId: string, patch: Partial<CanvasVideoNodeData>): void;
+    onUpdatePromptNode(nodeId: string, patch: {
+        title?: string | undefined;
+        prompt?: string | undefined;
+    }): void;
+    onOpenPromptImagePicker(nodeId: string): void;
+    onClearPromptImage(nodeId: string): void;
+    onToggleStyleLink(promptNodeId: string, targetNodeId: string): void;
+    onDetachEdge(edgeId: string): void;
+    onSwapVideoFrames(nodeId: string): void;
+    onGenerateImage(nodeId: string, options: ImageGenerationOptions): void;
+    onGenerateVideo(nodeId: string): void;
+    onResumeVideo(nodeId: string): void;
+    onQuickCreateVideoFromImage(nodeId: string): void;
+    onExtractVideoFrame(nodeId: string, mode: 'tail' | 'current', chainNextVideo: boolean): void;
+    onOpenSettings?: (() => void) | undefined;
+}
+export declare const CanvasCapsule: FC<CanvasCapsuleProps>;

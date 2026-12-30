@@ -12,9 +12,11 @@
  * - seedream: size is either a tier string or exact pixels from the official
  *   tier×ratio table — 1K/1.5K/2K on 5.0 pro/flash (the default since the
  *   2026-11-24 retirement of 5.0/5.0 lite), 2K/3K/4K on the earlier models.
- * - dashscope (qwen-image-3.0): free pixels within 512*512–2048*2048, ratio
- *   1:8–8:1; no quality parameter. Studio offers 512 / 1K / 2K; 1K keeps the
- *   historical mid size and `standard` is accepted as that same tier.
+ * - dashscope: qwen-image takes free pixels within 512*512–2048*2048, while
+ *   wan2.7-image starts at 768*768 and ends at 2048*2048, ratio 1:8–8:1; no
+ *   quality parameter. Studio offers 512 / 1K / 2K for Qwen and drops the
+ *   sub-minimum 512 tier for Wan 2.7; 1K keeps the historical mid size and
+ *   `standard` is accepted as that same tier.
  * - xai (grok-imagine-image-2.0): NO size parameter at all — aspect_ratio (15
  *   values incl. auto) + resolution 1k/2k.
  * - zhipu (glm-image): 7 recommended sizes (32-divisible, ≤2^22 px); quality
@@ -26,7 +28,7 @@
  * - google-sub (gemini-3.1-flash-image): 10 ratios + imageSize 1K/2K/4K (we expose
  *   standard/HD → default/4K).
  */
-import type { CloudImageProvider, StudioOption, SubscriptionProvider } from './shared.js'
+import { isDashScopeWan27ImageModel, type CloudImageProvider, type StudioOption, type SubscriptionProvider } from './shared.js'
 import { ratioLabel } from './ratio-labels.js'
 
 function ratioOption(value: string): StudioOption {
@@ -83,8 +85,11 @@ const DASHSCOPE_SIZE_TABLE: Record<string, Record<string, string>> = {
   '2:3': { '512': '512x768', '1K': '1024x1536', '2K': '1364x2046' },
   '4:3': { '512': '640x480', '1K': '1152x864', '2K': '2048x1536' },
   '3:4': { '512': '480x640', '1K': '864x1152', '2K': '1536x2048' },
+  '4:5': { '512': '512x640', '1K': '1024x1280', '2K': '1600x2000' },
+  '5:4': { '512': '640x512', '1K': '1280x1024', '2K': '2000x1600' },
   '16:9': { '512': '720x405', '1K': '1664x928', '2K': '2048x1152' },
   '9:16': { '512': '405x720', '1K': '928x1664', '2K': '1152x2048' },
+  '21:9': { '512': '896x384', '1K': '1568x672', '2K': '2016x864' },
 }
 
 const DASHSCOPE_TIERS = ['512', '1K', '2K'] as const
@@ -185,9 +190,19 @@ const SEEDREAM_PRO_CAPABILITY = capability(
   (ratio, quality) => ratio === 'auto' ? quality : (SEEDREAM_PRO_SIZE_TABLE[ratio]?.[quality] ?? quality),
 )
 
-/** The pickers of a cloud row for the model it runs; only Seedream differs by model today. */
+/** Wan 2.7 starts at 768*768, so the Qwen-only 512 tier is outside its contract. */
+const DASHSCOPE_WAN27_CAPABILITY = capability(
+  Object.keys(DASHSCOPE_SIZE_TABLE),
+  ['1K', '2K'].map(value => ({ value, label: value })),
+  '1:1',
+  '1K',
+  (ratio, quality) => DASHSCOPE_SIZE_TABLE[ratio]?.[quality === '2K' ? '2K' : '1K'] ?? DASHSCOPE_SIZE_TABLE[ratio]?.['1K'] ?? '1024x1024',
+)
+
+/** The pickers of a cloud row for the model it runs. */
 export function cloudCapability(provider: Exclude<CloudImageProvider, 'openai-compat'>, model: string): ProviderCapability {
   if (provider === 'seedream' && /seedream-5-(?:0-(?:pro|flash)(?:$|-)|5(?:-\d+)?$)/.test(model)) return SEEDREAM_PRO_CAPABILITY
+  if (provider === 'dashscope' && isDashScopeWan27ImageModel(model)) return DASHSCOPE_WAN27_CAPABILITY
   return CLOUD_CAPABILITIES[provider]
 }
 

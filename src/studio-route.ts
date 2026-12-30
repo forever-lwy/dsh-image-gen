@@ -3,12 +3,14 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { ImageMediaType } from '@deepseek-ai/dsh-attachment'
 import { parseImageAttachmentRef } from './reference-image.js'
 import { UPSTREAM_TIMEOUT_HINT } from './generation-timeout.js'
+import { COMFYUI_MAX_SEED } from './comfyui-workflow.js'
 import {
-  STUDIO_PROVIDERS,
   cloudTimeoutFor,
+  STUDIO_MAX_REFERENCES,
   STUDIO_WATERMARK_VALUES,
   SUBSCRIPTION_TIMEOUT_MS,
   isSubscriptionProvider,
+  isStudioProvider,
   type GifOutputRequest,
   type StudioConfigResponse,
   type StudioGenerateRequest,
@@ -18,7 +20,10 @@ import {
 } from './shared.js'
 
 export interface StudioRouteDeps {
+  /** Per-plugin, short-lived receipts. Store attachment metadata only, never input images. */
+  canvasJobs?: Map<string, { pending: true } | StudioGenerateResponse | { error: string }>
   describe(): Promise<StudioConfigResponse>
+  comfyUIOnline?(): Promise<boolean>
   generate(input: StudioGenerateRequest, signal: AbortSignal): Promise<StudioGenerateResponse>
   maxBodyBytes: number
   timeoutMs?: number
@@ -26,6 +31,8 @@ export interface StudioRouteDeps {
   channelSelectsGif?(input: StudioGenerateRequest): boolean
   /** A channel that polls an async task (ModelScope, #140) and needs the long timeout. */
   channelPollsTask?(input: StudioGenerateRequest): boolean
+  /** A provider with its own generation budget (ComfyUI's configured timeout); undefined keeps the cloud rules. */
+  providerTimeoutMs?(input: StudioGenerateRequest): number | undefined
   /** Heartbeat cadence for the streaming generation response; tests shrink it. */
   heartbeatMs?: number
 }
@@ -33,8 +40,21 @@ export interface StudioRouteDeps {
 /** Serve workbench capabilities and generation requests without exposing provider credentials. */
 export async function serveStudio(req: IncomingMessage, res: ServerResponse, deps: StudioRouteDeps): Promise<void> {
   if (!sameOrigin(req)) return jsonError(res, 403, 'origin-rejected')
+  const key = req.headers['x-canvas-job']
+  const jobs = deps.canvasJobs
+  if (key !== undefined && (typeof key !== 'string' || !/^[a-f0-9]{32}$/.test(key) || !jobs)) {
+    return jsonError(res, 400, 'invalid-canvas-job')
+  }
   if (req.method === 'GET') {
+    if (key) {
+      const receipt = jobs?.get(key)
+      if (!receipt) return jsonError(res, 404, 'unknown-canvas-job')
+      return json(res, 200, receipt)
+    }
     try {
+      if (deps.comfyUIOnline && new URL(req.url ?? '/', 'http://localhost').searchParams.get('probe') === 'comfyui') {
+        return json(res, 200, { configured: await deps.comfyUIOnline() })
+      }
       return json(res, 200, await deps.describe())
     } catch (error) {
       return jsonError(res, 500, errorMessage(error, 'studio-unavailable'))
@@ -71,6 +91,8 @@ export async function serveStudio(req: IncomingMessage, res: ServerResponse, dep
     } catch (error) {
       return jsonError(res, 400, errorMessage(error, 'invalid-request'))
     }
+    const previous = key && jobs?.get(key)
+    if (previous) return json(res, 200, previous)
     // Watchdog arms per channel: subscriptions get the longer subscription
     // budget; API-key providers use the configured cloud timeout (a GIF, asked
     // for by the request or by the channel, the longer GIF default while that
@@ -78,7 +100,7 @@ export async function serveStudio(req: IncomingMessage, res: ServerResponse, dep
     const subscriptionChannel = isSubscriptionProvider(input.provider)
     const gif = input.output?.format === 'gif' || deps.channelSelectsGif?.(input) === true
     const slow = gif || deps.channelPollsTask?.(input) === true
-    const timeoutMs = subscriptionChannel ? SUBSCRIPTION_TIMEOUT_MS : cloudTimeoutFor(deps.timeoutMs, slow)
+    const timeoutMs = deps.providerTimeoutMs?.(input) ?? (subscriptionChannel ? SUBSCRIPTION_TIMEOUT_MS : cloudTimeoutFor(deps.timeoutMs, slow))
     const timeout = setTimeout(() => { watchdog.abort() }, timeoutMs)
     timeout.unref?.()
     // Respond with headers immediately and heartbeat newlines while the
@@ -94,18 +116,31 @@ export async function serveStudio(req: IncomingMessage, res: ServerResponse, dep
     const heartbeat = setInterval(() => {
       if (!res.destroyed && !res.writableEnded) res.write('\n')
     }, deps.heartbeatMs ?? 15_000)
+    // Only a submitted canvas job can outlive the connection. Card/dialog
+    // requests continue to respect cancellation and all jobs keep the watchdog.
+    if (key && jobs) {
+      jobs.set(key, { pending: true })
+      res.off('close', onConnectionClose)
+      req.off('aborted', onReqAborted)
+    }
+    const complete = (value: StudioGenerateResponse | { error: string }) => {
+      if (key && jobs) {
+        jobs.set(key, value)
+        setTimeout(() => jobs.delete(key), 60 * 60 * 1000).unref()
+      }
+      if (!res.destroyed && !res.writableEnded) res.end(JSON.stringify(value))
+    }
     try {
       try {
         const output = await deps.generate(input, signal)
-        res.end(JSON.stringify(output))
+        complete(output)
       } catch (error) {
-        if (res.destroyed || res.writableEnded) return
         const message = watchdog.signal.aborted
           ? subscriptionChannel
             ? `上游生成超时（订阅通道 ${String(Math.round(timeoutMs / 1000))} 秒未返回），请稍后重试；${UPSTREAM_TIMEOUT_HINT}`
             : `上游生成超时（${String(Math.round(timeoutMs / 1000))} 秒未返回），请检查网络或代理后重试；${UPSTREAM_TIMEOUT_HINT}`
           : errorMessage(error, 'generation-failed')
-        res.end(JSON.stringify({ error: message }))
+        complete({ error: message })
       }
     } finally {
       clearInterval(heartbeat)
@@ -147,7 +182,7 @@ export function parseStudioGenerateRequest(value: unknown): StudioGenerateReques
       : []
   const references = rawReferences.map(parseReference)
   if (input.mode === 'edit' && references.length === 0) throw new Error('图生图需要至少一张参考图')
-  if (references.length > 5) throw new Error('最多支持上传 5 张参考图')
+  if (references.length > STUDIO_MAX_REFERENCES) throw new Error(`最多支持上传 ${STUDIO_MAX_REFERENCES} 张参考图`)
   // A GIF edit's reference is the frame sheet; several references plus GIF output have no defined meaning.
   if (input.mode === 'edit' && output !== undefined && references.length > 1) throw new Error('动图修改只接受一张参考拼图')
   const workspaceRoot = typeof input.workspaceRoot === 'string' && input.workspaceRoot.trim().length > 0
@@ -159,6 +194,14 @@ export function parseStudioGenerateRequest(value: unknown): StudioGenerateReques
       throw new Error('生成数量仅支持 1 到 4 张')
     }
     count = input.count
+  }
+  let seed: number | undefined
+  if (input.seed !== undefined) {
+    if (input.provider !== 'comfyui') throw new Error('仅 ComfyUI 支持固定种子')
+    if (typeof input.seed !== 'number' || !Number.isInteger(input.seed) || input.seed < 0 || input.seed > COMFYUI_MAX_SEED) {
+      throw new Error('种子须为 0 到 4294967295 之间的整数')
+    }
+    seed = input.seed
   }
   return {
     mode: input.mode,
@@ -175,6 +218,7 @@ export function parseStudioGenerateRequest(value: unknown): StudioGenerateReques
     ...(count !== undefined ? { count } : {}),
     ...(references.length > 0 ? { references, reference: references[0] } : {}),
     ...(workspaceRoot !== undefined ? { workspaceRoot } : {}),
+    ...(seed === undefined ? {} : { seed }),
   }
 }
 
@@ -222,14 +266,14 @@ function requiredText(value: unknown, message: string, maxLength?: number): stri
 }
 
 function studioProvider(value: unknown): value is StudioProvider {
-  return typeof value === 'string' && (STUDIO_PROVIDERS as readonly string[]).includes(value)
+  return typeof value === 'string' && isStudioProvider(value)
 }
 
 function imageMediaType(value: unknown): value is ImageMediaType {
   return value === 'image/png' || value === 'image/jpeg' || value === 'image/webp' || value === 'image/gif'
 }
 
-function sameOrigin(req: IncomingMessage): boolean {
+export function sameOrigin(req: IncomingMessage): boolean {
   const origin = req.headers.origin
   const host = req.headers.host
   return origin === undefined || host === undefined || origin === `http://${host}` || origin === `https://${host}`
@@ -239,7 +283,7 @@ function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 }
 
-async function readBody(req: IncomingMessage, maxBytes: number): Promise<string> {
+export async function readBody(req: IncomingMessage, maxBytes: number): Promise<string> {
   const chunks: Buffer[] = []
   let bytes = 0
   for await (const chunk of req) {
@@ -255,13 +299,13 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message.trim().length > 0 ? error.message : fallback
 }
 
-function json(res: ServerResponse, status: number, value: unknown): void {
+export function json(res: ServerResponse, status: number, value: unknown): void {
   if (res.headersSent || res.writableEnded || res.destroyed) return
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
   res.end(JSON.stringify(value))
 }
 
-function jsonError(res: ServerResponse, status: number, message: string): void {
+export function jsonError(res: ServerResponse, status: number, message: string): void {
   if (res.headersSent || res.writableEnded || res.destroyed) return
   json(res, status, { error: message })
 }

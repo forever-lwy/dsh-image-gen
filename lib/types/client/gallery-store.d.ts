@@ -4,7 +4,7 @@
  * Supports tombstones to ensure deleted items are never resurrected when revisiting conversations.
  */
 import type { ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment';
-import type { ImageProvider, StudioWatermark } from '../shared.js';
+import type { ImageProvider, StudioWatermark, VideoAsset, VideoHistoryAsset } from '../shared.js';
 export { GALLERY_THUMB_MAX_AGE_MS, GALLERY_THUMB_MAX_BYTES, GALLERY_THUMB_WIDTH, galleryThumbKey, getGalleryThumb, getGalleryThumbStats, pruneGalleryThumbs, putGalleryThumb, } from './gallery-thumbs.js';
 export interface GalleryItem {
     id: string;
@@ -44,6 +44,21 @@ export interface GalleryItem {
         mediaType: ImageMediaType;
     } | undefined;
 }
+export interface GalleryVideo extends VideoHistoryAsset {
+    clipGroup?: string;
+    clipIndex?: number;
+    isFavorite?: boolean;
+    sessionId?: string;
+    workspaceId?: string;
+}
+export type GalleryMedia = GalleryItem | GalleryVideo;
+/** Workbench videos without an owner predate workspace tracking. Never infer one from the viewing tab. */
+export declare function videoInWorkspace(item: Pick<GalleryVideo, 'sessionId' | 'workspaceId'>, workspace?: {
+    workspaceId?: string | undefined;
+    sessionIds?: readonly string[] | undefined;
+} | null): boolean;
+export type MediaFilter = 'all' | 'images' | 'videos';
+export declare function isVideo(item: GalleryMedia): item is GalleryVideo;
 /** A user-created folder grouping favorite prompts. */
 export interface FavoriteFolder {
     id: string;
@@ -68,6 +83,10 @@ export declare const TOMBSTONE_TTL_MS: number;
  */
 export declare function pruneTombstones(maxAgeMs?: number): Promise<number>;
 type GalleryListener = () => void;
+/** Video records never enter image-only thumbnail, canvas or ZIP operations. */
+export declare function galleryVideos(): Promise<GalleryVideo[]>;
+export declare function updateGalleryVideo(asset: VideoAsset, remove?: boolean): Promise<void>;
+export declare function syncGalleryVideos(assets: readonly GalleryVideo[], remove?: boolean): Promise<void>;
 /**
  * Subscribe to gallery mutations (insert/delete/clear).
  */
@@ -81,6 +100,8 @@ export declare function subscribeGallery(listener: GalleryListener): () => void;
  */
 export declare function saveGalleryItem(item: Omit<GalleryItem, 'createdAt'> & {
     createdAt?: number;
+}, options?: {
+    mirror?: boolean;
 }): Promise<boolean>;
 /** Whether this id was deleted from the gallery, so a re-rendered card must not resurrect what the record referenced either. */
 export declare function isGalleryItemTombstoned(id: string): Promise<boolean>;
@@ -94,11 +115,15 @@ export declare function getGalleryItems(): Promise<GalleryItem[]>;
  * vault gc delete every original).
  */
 export declare function getGalleryItemsStrict(): Promise<GalleryItem[]>;
+/** Read local deletion IDs so a stale browser cannot resurrect them remotely. */
+export declare function getGalleryTombstoneIds(): Promise<string[]>;
+/** Apply deletion history received from the process mirror without re-posting it. */
+export declare function applyGalleryTombstones(ids: readonly string[]): Promise<void>;
 /**
  * Toggle favorite status of a gallery item.
  * Returns the new favorite status (true if favorited, false if unfavorited).
  */
-export declare function toggleFavoriteGalleryItem(id: string): Promise<boolean>;
+export declare function toggleFavoriteGalleryItem(id: string, video?: boolean): Promise<boolean>;
 /**
  * Delete a single gallery record by ID and record a tombstone.
  */
@@ -106,11 +131,11 @@ export declare function deleteGalleryItem(id: string): Promise<void>;
 /**
  * Bulk delete multiple gallery records by IDs and record tombstones in a single transaction.
  */
-export declare function bulkDeleteGalleryItems(ids: string[]): Promise<void>;
+export declare function bulkDeleteGalleryItems(ids: string[], videoIds?: readonly string[]): Promise<void>;
 /**
  * Bulk update favorite status for multiple gallery records in a single transaction.
  */
-export declare function bulkSetFavoriteGalleryItems(ids: string[], isFavorite: boolean): Promise<void>;
+export declare function bulkSetFavoriteGalleryItems(ids: string[], isFavorite: boolean, videoIds?: readonly string[]): Promise<void>;
 /**
  * Clear all gallery records and reset tombstones.
  */
@@ -123,7 +148,7 @@ export declare function normalizeWorkspacePath(rawPath: string): string;
  * Determine if a gallery item belongs to the given workspace context.
  * Compares workspaceId, sessionId membership, workspacePath, and savedTo file path prefix.
  */
-export declare function isItemInWorkspace(item: GalleryItem, workspace?: {
+export declare function isItemInWorkspace(item: Pick<GalleryItem, 'sessionId' | 'workspacePath' | 'workspaceId' | 'savedTo'>, workspace?: {
     workspaceId?: string | undefined;
     path?: string | undefined;
     sessionIds?: readonly string[] | undefined;

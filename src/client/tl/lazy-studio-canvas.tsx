@@ -1,25 +1,23 @@
 import { memo, useEffect, useState, type FC } from 'react'
 import * as imageCache from '../image-cache.js'
 import * as bridge from './tl-canvas-bridge.js'
-import * as registry from './studio-tl-registry.js'
+import type { StudioCanvasProps } from '../canvas/studio-canvas.js'
+import * as galleryStore from '../gallery-store.js'
+import * as videoState from '../video-studio-state.js'
 
 /**
- * Main-bundle face of the infinite canvas. tldraw and its stylesheet (several
+ * Main-bundle face of the infinite canvas. React Flow and its stylesheet (several
  * MB) live in the `client.canvas.js` chunk, fetched through the DSH module
  * loader's `require.async` the first time a canvas is shown, so pages that
  * never open the canvas never download or parse them.
  *
  * Stateful modules the canvas shares with the main bundle (attachment cache,
- * landing queue, mounted-canvas registry) are handed over through
+ * landing queue, gallery and video state) are handed over through
  * {@link CANVAS_HOST_KEY}; the chunk build resolves its imports of those
  * modules to this object instead of bundling second copies.
  */
 
-type CanvasProps = { lang?: 'zh' | 'en'; licenseKey?: string | undefined }
-export interface CanvasChunk {
-  StudioTlCanvas: FC<CanvasProps>
-  TL_CSS: string
-}
+export type CanvasChunk = typeof import('./canvas-chunk.js')
 
 /** Global slot the chunk reads the shared main-bundle modules from (tsdown.config.ts). */
 export const CANVAS_HOST_KEY = Symbol.for('dsh-image-gen.canvas-host')
@@ -29,7 +27,7 @@ declare const require: undefined | { async?: (specifier: string) => Promise<unkn
 function defaultLoader(): Promise<CanvasChunk> {
   const load = typeof require === 'undefined' ? undefined : require.async
   if (typeof load !== 'function') return Promise.reject(new Error('this DSH host cannot load plugin chunks'))
-  ;(globalThis as Record<symbol, unknown>)[CANVAS_HOST_KEY] = { imageCache, bridge, registry }
+  ;(globalThis as Record<symbol, unknown>)[CANVAS_HOST_KEY] = { imageCache, bridge, galleryStore, videoState }
   return load('./client.canvas.js') as Promise<CanvasChunk>
 }
 
@@ -47,7 +45,7 @@ export function setCanvasChunkLoader(next: (() => Promise<CanvasChunk>) | undefi
 }
 
 /**
- * Where tldraw's stylesheet goes once loaded: right before `anchor` (the
+ * Where React Flow's stylesheet goes once loaded: right before `anchor` (the
  * plugin's canvas theme overrides), keeping the cascade order of the single
  * stylesheet it used to be part of. `null` removes it again.
  */
@@ -57,7 +55,7 @@ export function setCanvasStyleAnchor(anchor: Element | null): void {
     style?.remove()
     style = undefined
   } else if (loaded !== undefined) {
-    installStyle(loaded.TL_CSS)
+    installStyle(loaded.RF_CSS)
   }
 }
 
@@ -66,7 +64,7 @@ function installStyle(css: string): void {
   if (style === undefined) {
     style = document.createElement('style')
     style.dataset.plugin = 'dsh-image-gen'
-    style.dataset.part = 'tldraw'
+    style.dataset.part = 'React Flow'
     style.textContent = css
   }
   if (styleAnchor?.parentNode) styleAnchor.before(style)
@@ -77,7 +75,7 @@ function installStyle(css: string): void {
 export function loadCanvasChunk(): Promise<CanvasChunk> {
   if (loaded !== undefined) return Promise.resolve(loaded)
   pending ??= loader().then(chunk => {
-    installStyle(chunk.TL_CSS)
+    installStyle(chunk.RF_CSS)
     loaded = chunk
     return chunk
   }, error => {
@@ -87,7 +85,8 @@ export function loadCanvasChunk(): Promise<CanvasChunk> {
   return pending
 }
 
-export const StudioTlCanvas: FC<CanvasProps> = memo(function LazyStudioTlCanvas({ lang = 'zh', licenseKey }) {
+export const StudioCanvas: FC<StudioCanvasProps> = memo(function LazyStudioCanvas(props) {
+  const { lang } = props
   const [chunk, setChunk] = useState<CanvasChunk | undefined>(loaded)
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
@@ -104,7 +103,7 @@ export const StudioTlCanvas: FC<CanvasProps> = memo(function LazyStudioTlCanvas(
     )
     return () => { live = false }
   }, [chunk, attempt])
-  if (chunk !== undefined) return <chunk.StudioTlCanvas lang={lang} licenseKey={licenseKey} />
+  if (chunk !== undefined) return <chunk.StudioCanvas {...props} />
   const en = lang === 'en'
   return (
     <div className="dsh-ig-tl-canvas">
@@ -116,4 +115,6 @@ export const StudioTlCanvas: FC<CanvasProps> = memo(function LazyStudioTlCanvas(
   )
 })
 
-export { clearStudioTlCanvases, deselectStudioTlCanvases } from './studio-tl-registry.js'
+export const clearStudioCanvases = (workspaceId?: string) => loaded?.clearStudioCanvases(workspaceId) ?? false
+export const autoLayoutStudioCanvases = () => loaded?.autoLayoutStudioCanvases() ?? false
+export const deselectStudioCanvases = () => loaded?.deselectStudioCanvases() ?? false

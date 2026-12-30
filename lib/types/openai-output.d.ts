@@ -20,7 +20,7 @@ type OutputRequestFields = {
     frame_count?: number;
     frame_duration_ms?: number;
 };
-type GifRequestFields = {
+export type GifRequestFields = {
     output_format?: 'gif';
     frame_count?: number;
     frame_duration_ms?: number;

@@ -1,9 +1,15 @@
-import { useEffect, useMemo, useRef, useState, type FC } from 'react'
-import { AlertTriangle, Check, Clipboard, ExternalLink, ImageIcon, ImagePlus, LoaderCircle, Maximize2, Search, Shuffle, Sparkles, Star, Trash2, X } from 'lucide-react'
+import { motion, AnimatePresence, MotionHome, Pill, Overlay, useStudioEntrance, useStyleFlight } from './studio-motion.js'
+import { ArrowUpRight, SlidersHorizontal, ScanLine, Camera, Film, WandSparkles, Package, PanelsTopLeft } from 'lucide-react'
+import { Creation, type HomeBridge } from './creation-home.js'
+import { StudioViewer } from './studio-viewer.js'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FC } from 'react'
+import { readBrowse, saveBrowse } from './inspiration-browse.js'
+import { AlertTriangle, Check, Clipboard, ExternalLink, Frame, ImagePlus, LoaderCircle, Maximize2, Search, Shuffle, Sparkles, Star, Trash2, X } from 'lucide-react'
 import { INSPIRATION_ROUTE } from '../shared.js'
-import type { InspirationCase, InspirationCatalog, InspirationSource } from '../inspiration.js'
+import { type InspirationCase, type InspirationCatalog } from '../inspiration.js'
 import { clearInspirationImageCache, evictInspirationImage, fetchInspirationImage } from './inspiration-image-cache.js'
 import { loadCachedInspirationCatalog, saveCachedInspirationCatalog } from './inspiration-catalog-cache.js'
+import { uiLanguage } from './locale-language.js'
 import {
   BAOYU_COMPOSER_SOURCE_ID,
   BAOYU_DEFAULT_SELECTION,
@@ -18,8 +24,12 @@ import {
   type BaoyuSelection,
 } from '../baoyu-compose.js'
 import type { LocaleService } from './gallery-view.js'
+import { CharacterReferenceView } from './character-reference-view.js'
+import type { CharacterRecipeSelection } from '../character-reference-contract.js'
 
-type Language = 'zh' | 'en'
+import { pickLocaleText, type UiLanguage } from './locale-language.js'
+
+type Language = UiLanguage
 
 const FAVORITES_STORAGE_KEY = 'dsh-ig-inspiration-favorites'
 
@@ -113,6 +123,7 @@ const COPY = {
     search: '搜索案例、Prompt、风格…', results: '找到 {count} 个案例', noResults: '没有匹配的素材，换个关键词或筛选条件试试。',
     selectHint: '选择一张素材，查看完整 Prompt 并带回工作台。', prompt: '完整 Prompt', copy: '复制 Prompt', copied: '已复制', use: '使用这个 Prompt', source: '查看原来源',
     useReference: '提示词 + 参考图', referenceLoading: '获取参考图中…', referenceFailed: '参考图获取失败，请重试',
+    sendToCanvas: '发到画布（风格卡 + 生图）', sendToCanvasLoading: '准备画布素材中…',
     loading: '正在读取素材库…', loadFailed: '素材库读取失败，请稍后重试。', copyFailed: '复制失败', retry: '重新加载', imageFailed: '图片暂时无法读取', featured: '精选', updated: '素材已更新（{count} 条）', updateFailed: '更新失败，仍在使用当前内置素材。',
     allLoaded: '已展示全部 {count} 个案例', onlyFavorites: '仅看收藏', noFavorites: '暂无收藏的灵感案例，浏览时点击星标即可收藏。',
     favorite: '收藏', favorited: '已收藏', zoomHint: '点击放大查看', close: '关闭',
@@ -120,7 +131,7 @@ const COPY = {
     composeHint: '五个维度自由拼接封面 Prompt，数据源自宝玉封图 skill（JimLiu/baoyu-skills，MIT）。',
     composeType: '类型', composePalette: '色板', composeRendering: '渲染', composeText: '文字', composeMood: '情绪',
     composeTitleLabel: '标题文字', composeTitlePlaceholder: '输入封面标题（文字层级含标题时必填）', composeTitleRequired: '该文字层级需要先填写标题。',
-    composeRandomize: '随机组合', composeUse: '用此 Prompt 去生成', composeCombos: '共 {count} 种组合', composePreview: '拼接结果预览',
+    composeRandomize: '随机组合', composeUse: '用此 Prompt 去生成', composeSendToCanvas: '发到画布', composeCombos: '共 {count} 种组合', composePreview: '拼接结果预览',
   },
   en: {
     kicker: 'Prompt inspiration', title: 'Inspiration', subtitle: 'Explore public examples, then bring a prompt back to Studio to make it your own.',
@@ -130,6 +141,7 @@ const COPY = {
     search: 'Search examples, prompts, styles…', results: '{count} examples', noResults: 'No matching examples. Try another keyword or filter.',
     selectHint: 'Choose an example to read its full prompt and use it in Studio.', prompt: 'Full prompt', copy: 'Copy prompt', copied: 'Copied', use: 'Use this prompt', source: 'View source',
     useReference: 'Prompt + reference', referenceLoading: 'Fetching image…', referenceFailed: 'Failed to load the reference image',
+    sendToCanvas: 'Send to canvas (Style + Draft)', sendToCanvasLoading: 'Preparing for canvas…',
     loading: 'Loading inspiration…', loadFailed: 'Could not load the inspiration library.', copyFailed: 'Failed to copy', retry: 'Retry', imageFailed: 'Image is temporarily unavailable', featured: 'Featured', updated: 'Updated ({count} examples)', updateFailed: 'Update failed. The current bundled library is still available.',
     allLoaded: 'All {count} examples displayed', onlyFavorites: 'Favorites only', noFavorites: 'No favorited examples yet. Click the star icon on any card to save.',
     favorite: 'Favorite', favorited: 'Favorited', zoomHint: 'Click to zoom in', close: 'Close',
@@ -137,30 +149,45 @@ const COPY = {
     composeHint: 'Stitch a cover prompt from five dimensions, based on the baoyu cover-image skill (JimLiu/baoyu-skills, MIT).',
     composeType: 'Type', composePalette: 'Palette', composeRendering: 'Rendering', composeText: 'Text', composeMood: 'Mood',
     composeTitleLabel: 'Title text', composeTitlePlaceholder: 'Cover title (required when the text level includes a title)', composeTitleRequired: 'This text level needs a title first.',
-    composeRandomize: 'Randomize', composeUse: 'Generate with this prompt', composeCombos: '{count} combinations', composePreview: 'Composed prompt preview',
+    composeRandomize: 'Randomize', composeUse: 'Generate with this prompt', composeSendToCanvas: 'Send to canvas', composeCombos: '{count} combinations', composePreview: 'Composed prompt preview',
   },
 } as const
 
 type CopyKey = keyof typeof COPY.zh
 
-export const InspirationView: FC<{ locale?: LocaleService | undefined; onUsePrompt(prompt: string): void; onUseReference?: ((file: File, prompt: string) => void) | undefined }> = ({ locale, onUsePrompt, onUseReference }) => {
-  const [language, setLanguage] = useState<Language>(() => locale?.getSnapshot?.().active?.startsWith('en') ? 'en' : 'zh')
+export const InspirationView: FC<{
+  workspace?: string
+  sidebar?: boolean
+  home:HomeBridge
+  locale?: LocaleService | undefined
+  onUsePrompt(prompt: string): void
+  onUseReference?: ((file: File, prompt: string) => void) | undefined
+  onSendToCanvas?: ((item: { id: string; title: string; prompt: string; file?: File | undefined; asStyleCard?: boolean | undefined }) => void) | undefined
+  characterRecipe?: CharacterRecipeSelection | undefined
+  onCharacterRecipeChange?(selection: CharacterRecipeSelection): void
+  onUseCharacterRecipe?(selection: CharacterRecipeSelection, prompt: string): Promise<void>
+  onUseCharacterRecipeToSession?(selection: CharacterRecipeSelection, prompt: string): Promise<void>
+}> = ({ workspace = '', sidebar = false, home, locale, onUsePrompt, onUseReference, onSendToCanvas, characterRecipe = {}, onCharacterRecipeChange, onUseCharacterRecipe, onUseCharacterRecipeToSession }) => {
+  const [initial] = useState(() => readBrowse(workspace, sidebar))
+  const [language, setLanguage] = useState<Language>(() => uiLanguage(locale?.getSnapshot?.().active))
   const [catalog, setCatalog] = useState<InspirationCatalog | null>(null)
-  const [activeSourceId, setActiveSourceId] = useState('')
+  const [activeSourceId, setActiveSourceId] = useState(initial.activeSourceId)
   const [baoyuSelection, setBaoyuSelection] = useState<BaoyuSelection>(BAOYU_DEFAULT_SELECTION)
   const [catalogError, setCatalogError] = useState(false)
-  const [search, setSearch] = useState('')
-  const [category, setCategory] = useState('')
-  const [style, setStyle] = useState('')
-  const [scene, setScene] = useState('')
-  const [visibleLimit, setVisibleLimit] = useState(60)
+  const [filters, setFilters] = useState(initial.filters)
+  const scope=useRef<HTMLElement>(null)
+  const [search, setSearch] = useState(initial.search)
+  const [category, setCategory] = useState(initial.category)
+  const [style, setStyle] = useState(initial.style)
+  const [scene, setScene] = useState(initial.scene)
+  const [visibleLimit, setVisibleLimit] = useState(initial.visibleLimit)
   const [selected, setSelected] = useState<InspirationCase | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [clearingCache, setClearingCache] = useState(false)
   const [confirmClearOpen, setConfirmClearOpen] = useState(false)
   const [copied, setCopied] = useState(false)
   const [favorites, setFavorites] = useState<Set<string>>(() => loadInspirationFavorites())
-  const [onlyFavorites, setOnlyFavorites] = useState(false)
+  const [onlyFavorites, setOnlyFavorites] = useState(initial.onlyFavorites)
   const [lightboxCase, setLightboxCase] = useState<{ sourceId: string; caseId: string; revision: string; title: string; alt: string } | null>(null)
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null)
   const [referenceBusy, setReferenceBusy] = useState(false)
@@ -172,11 +199,12 @@ export const InspirationView: FC<{ locale?: LocaleService | undefined; onUseProm
 
   useEffect(() => {
     if (!locale?.subscribe) return
-    return locale.subscribe(() => setLanguage(locale.getSnapshot?.().active?.startsWith('en') ? 'en' : 'zh'))
+    return locale.subscribe(() => setLanguage(uiLanguage(locale.getSnapshot?.().active)))
   }, [locale])
 
   const t = (key: CopyKey, values?: Record<string, string>) => {
-    let value: string = COPY[language][key] ?? COPY.zh[key]
+    const copy = language === 'zh' ? COPY.zh : COPY.en
+    let value: string = copy[key] ?? COPY.en[key]
     for (const [name, replacement] of Object.entries(values ?? {})) value = value.replace(`{${name}}`, replacement)
     return value
   }
@@ -217,7 +245,7 @@ export const InspirationView: FC<{ locale?: LocaleService | undefined; onUseProm
     try {
       const data = await loadCatalog('GET')
       setCatalog(data)
-      setSelected(previous => previous === null ? data.sources[0]?.cases.find(item => item.featured) ?? data.sources[0]?.cases[0] ?? null : previous)
+      setSelected(null)
     } catch {
       setCatalogError(true)
       showToast(t('loadFailed'), true)
@@ -239,13 +267,14 @@ export const InspirationView: FC<{ locale?: LocaleService | undefined; onUseProm
       }
       setCatalogError(false)
       setCatalog(next)
-      setSelected(previous => previous === null ? next.sources[0]?.cases.find(item => item.featured) ?? next.sources[0]?.cases[0] ?? null : previous)
+      setSelected(null)
     })
     return () => { mounted = false }
   }, [])
 
   const source = catalog?.sources.find(candidate => candidate.id === activeSourceId) ?? catalog?.sources[0] ?? null
   const composerActive = activeSourceId === BAOYU_COMPOSER_SOURCE_ID
+  const characterActive = activeSourceId === 'character-reference'
 
   /** Switch the active library; each source owns its own category/style/scene vocabularies. */
   const switchSource = (id: string) => {
@@ -260,6 +289,129 @@ export const InspirationView: FC<{ locale?: LocaleService | undefined; onUseProm
     setActiveCategory('')
   }
 
+
+  const paths = [
+    {
+      key: 'product',
+      icon: Package,
+      label: '商品摄影',
+      mode: 'image',
+      test: /Products|Brand/,
+      first: ['519', '455', '441', '459'],
+      hint: '上传商品图，描述场景、光线和要保留的细节…',
+      brief: '为商品拍一张保留外观细节的场景图。',
+    },
+    {
+      key: 'poster',
+      icon: PanelsTopLeft,
+      label: '海报设计',
+      mode: 'image',
+      test: /Posters|Publishing/,
+      first: ['474', '542', '460', '278'],
+      hint: '海报想讲什么？写下标题、主题或活动日期…',
+      brief: '设计一张主题海报，注意标题和留白。',
+    },
+    {
+      key: 'edit',
+      icon: WandSparkles,
+      label: '图片编辑',
+      mode: 'image',
+      test: /Photography|Characters/,
+      first: ['483', '536', '518', '420'],
+      hint: '添加原图，告诉我哪些地方要保留，哪些要改变…',
+      brief: '根据原图修改画面，保留未提及的细节。',
+    },
+    {
+      key: 'motion',
+      icon: Film,
+      label: '短视频',
+      mode: 'video',
+      test: /Scenes|Photography/,
+      first: ['324', '472', '529', '536'],
+      hint: '选一张首帧，写下主体动作和镜头运动…',
+      brief: '制作一段短视频，保持主体和镜头运动连贯。',
+    },
+    {
+      key: 'campaign',
+      icon: ScanLine,
+      label: '商品上新',
+      mode: 'product',
+      test: /Products|Brand|Posters/,
+      first: ['455', '441', '478', '519'],
+      hint: '上传商品图，告诉我这次上新最想突出什么…',
+      brief: '为新品发布制定创意方向。',
+    },
+  ] as const
+  const intent = paths.find((x) => x.key === home.draft.scene)
+  const choose = (x?: (typeof paths)[number]) => {
+    const reset = !x || x === intent
+    home.setDraft((d) => ({ ...d, scene: reset ? '' : x.key, mode: reset ? 'ai' : x.mode }))
+    if (catalog?.sources[0]) switchSource(catalog.sources[0].id)
+    setSearch('')
+    setCategory('')
+    setScene('')
+    setStyle('')
+    setOnlyFavorites(false)
+    setFilters(false)
+  }
+  useStudioEntrance(scope, !!catalog)
+  const rememberArt = useStyleFlight(scope, home.draft.style?.file)
+  const main = catalog?.sources[0]
+  function art(key: string) {
+    const item = main?.cases.find((c) => c.id === key)
+    if (!item || !main) return null
+    return (
+      <button
+        type="button"
+        key={key}
+        className="ig-idea-print"
+        title={item.title}
+        onClick={() => {
+          switchSource(main.id)
+          setSelected(item)
+        }}
+      >
+        <InspirationImage
+          sourceId={main.id}
+          caseId={key}
+          revision={main.imageRevision ?? main.version}
+          alt={item.title}
+        />
+      </button>
+    )
+  }
+
+  const remix = async (selected: InspirationCase | null = null, src = source) => {
+    const source = src
+    if (!source || !selected || referenceBusy) return
+    if (home.draft.style && !window.confirm('更换风格参考？已经输入的需求和商品图会保留。')) return
+    rememberArt()
+    setReferenceBusy(true)
+    try {
+      const blob = await fetchInspirationImage(source.id, selected.id, source.imageRevision ?? source.version)
+      const file = new File([blob], 'style-' + selected.id + '.' + (blob.type.split('/')[1] || 'jpg'), {
+        type: blob.type,
+      })
+      home.setDraft((d) => ({ ...d, style: { file, title: selected.title } }))
+      setSelected(null)
+      const el = scope.current?.querySelector('.ig-home-editor') as HTMLElement
+      el?.closest('.dsh-ig-gallery-page-body')?.scrollTo({ top: 0 })
+      el?.querySelector('textarea')?.focus({ preventScroll: true })
+      showToast('已添加风格参考，原有内容已保留')
+    } catch {
+      showToast('未能读取案例图片，请重试。', true)
+    } finally {
+      setReferenceBusy(false)
+    }
+  }
+  useEffect(() => {
+    if (!selected || lightboxCase) return
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelected(null)
+    }
+    window.addEventListener('keydown', esc)
+    return () => window.removeEventListener('keydown', esc)
+  }, [lightboxCase, selected])
   const useSelectedReference = async () => {
     if (selected === null || source === null || onUseReference === undefined) return
     setReferenceBusy(true)
@@ -274,11 +426,34 @@ export const InspirationView: FC<{ locale?: LocaleService | undefined; onUseProm
     }
   }
 
+  const sendSelectedToCanvas = async () => {
+    if (selected === null || source === null || onSendToCanvas === undefined) return
+    setReferenceBusy(true)
+    let file: File | undefined
+    try {
+      const blob = await fetchInspirationImage(source.id, selected.id, source.imageRevision ?? source.version)
+      const ext = blob.type === 'image/jpeg' ? 'jpg' : blob.type.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png'
+      file = new File([blob], `inspiration-${selected.id}.${ext}`, { type: blob.type.startsWith('image/') ? blob.type : 'image/webp' })
+    } catch {
+      // Best-effort: still land the inspiration prompt as a style card if image fetch fails.
+    } finally {
+      setReferenceBusy(false)
+    }
+    onSendToCanvas({
+      id: `${source.id}:${selected.id}`,
+      title: selected.title || selected.id,
+      prompt: selected.prompt,
+      ...(file !== undefined ? { file } : {}),
+      asStyleCard: true,
+    })
+  }
+
   const matchingCases = useMemo(() => {
     if (source === null) return []
     const query = search.trim().toLowerCase()
     return source.cases.filter(item => {
       if (onlyFavorites && !favorites.has(item.id)) return false
+      if (intent && source.id===catalog?.sources[0]?.id && !intent.test.test(item.category)) return false
       if (category && item.category !== category) return false
       if (style && !item.styles.includes(style)) return false
       if (scene && !item.scenes.includes(scene)) return false
@@ -288,11 +463,73 @@ export const InspirationView: FC<{ locale?: LocaleService | undefined; onUseProm
       const translatedScenes = item.scenes.map(s => translateTag(s, language))
       return [item.title, item.prompt, item.category, translatedCat, ...item.styles, ...translatedStyles, ...item.scenes, ...translatedScenes].some(value => value.toLowerCase().includes(query))
     })
-  }, [source, search, category, style, scene, onlyFavorites, favorites, language])
+  }, [source, search, category, style, scene, onlyFavorites, favorites, language,home.draft.scene,catalog])
 
-  useEffect(() => setVisibleLimit(60), [search, category, style, scene, onlyFavorites])
-  const visibleCases = matchingCases.slice(0, visibleLimit)
+  const queryKey = JSON.stringify([activeSourceId, search, category, style, scene, onlyFavorites, home.draft.scene])
+  const previousQuery = useRef(queryKey)
+  const browsing = useRef(initial)
+  useLayoutEffect(() => {
+    if (previousQuery.current !== queryKey) {
+      previousQuery.current = queryKey
+      setVisibleLimit(60)
+    }
+    browsing.current = { activeSourceId, search, category, style, scene, filters, onlyFavorites, visibleLimit, scrollTop: browsing.current.scrollTop }
+  }, [queryKey, activeSourceId, search, category, style, scene, filters, onlyFavorites, visibleLimit])
 
+  // Wait for the catalogue so the old offset is not clamped to the loading screen.
+  const ready = !!catalog
+  useLayoutEffect(() => {
+    const body = scope.current?.closest<HTMLElement>('.dsh-ig-gallery-page-body')
+    if (!ready || !body) return
+    body.scrollTop = browsing.current.scrollTop
+    const remember = () => { browsing.current.scrollTop = body.scrollTop }
+    const save = () => saveBrowse(workspace, sidebar, browsing.current)
+    body.addEventListener('scroll', remember, { passive: true })
+    window.addEventListener('pagehide', save)
+    return () => {
+      save()
+      body.removeEventListener('scroll', remember)
+      window.removeEventListener('pagehide', save)
+    }
+  }, [ready, workspace, sidebar])
+  const visibleCases = useMemo(() => {
+    if (filters || source?.id !== 'awesome-gpt-image-2') return matchingCases.slice(0, visibleLimit)
+    const rank = [
+      ...(intent?.first ?? []),
+      '518',
+      '474',
+      '455',
+      '514',
+      '278',
+      '442',
+      '483',
+      '507',
+      '343',
+      '495',
+      '519',
+      '529',
+      '356',
+      '435',
+      '478',
+      '441',
+      '420',
+      '458',
+      '461',
+      '542',
+      '510',
+      '432',
+      '536',
+      '411',
+      '304',
+      '460',
+      '459',
+      '515',
+      '472',
+      '540',
+    ]
+    const priority = (id: string) => (rank.indexOf(id) < 0 ? 500 : rank.indexOf(id))
+    return [...matchingCases].sort((a, b) => priority(String(a.id)) - priority(String(b.id))).slice(0, visibleLimit)
+  }, [matchingCases, visibleLimit, filters, source])
   // 每个分类在当前筛选下的命中数：驱动导航芯片的计数与可用性
   const categoryCounts = useMemo(() => {
     const counts = new Map<string, number>()
@@ -303,6 +540,7 @@ export const InspirationView: FC<{ locale?: LocaleService | undefined; onUseProm
   // 可见案例按分类分组（沿用素材库的分类顺序），渲染成带粘性标题的“样例区”
   const visibleGroups = useMemo(() => {
     if (source === null) return []
+    if (!filters) return [{name:category,items:visibleCases}]
     const byCategory = new Map<string, InspirationCase[]>()
     for (const item of visibleCases) {
       const bucket = byCategory.get(item.category)
@@ -313,10 +551,10 @@ export const InspirationView: FC<{ locale?: LocaleService | undefined; onUseProm
       const items = byCategory.get(name)
       return items !== undefined ? [{ name, items }] : []
     })
-  }, [source, visibleCases])
+  }, [source, visibleCases, filters, category])
   const visibleGroupSignature = visibleGroups.map(group => group.name).join('\u0000')
 
-  // 点击导航：清掉单分类下拉（保证目标区可见），等待筛选与虚拟列表补齐后平滑滚动
+  // 点击导航：清掉单分类筛选，等列表补齐后直接跳转，避免沿途触发缩略图加载
   const jumpToCategory = (name: string) => {
     if (category !== '') setCategory('')
     setPendingJump(name)
@@ -331,7 +569,7 @@ export const InspirationView: FC<{ locale?: LocaleService | undefined; onUseProm
       return
     }
     const raf = requestAnimationFrame(() => {
-      document.getElementById(`dsh-ig-cat-${encodeURIComponent(pendingJump)}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      document.getElementById(`dsh-ig-cat-${encodeURIComponent(pendingJump)}`)?.scrollIntoView({ behavior: 'instant', block: 'start' })
       setPendingJump('')
     })
     return () => cancelAnimationFrame(raf)
@@ -386,7 +624,7 @@ export const InspirationView: FC<{ locale?: LocaleService | undefined; onUseProm
       const next = await loadCatalog('POST')
       setCatalog(next)
       void saveCachedInspirationCatalog(next)
-      setSelected(previous => previous === null ? next.sources[0]?.cases[0] ?? null : next.sources[0]?.cases.find(item => item.id === previous.id) ?? next.sources[0]?.cases[0] ?? null)
+      setSelected(null)
       showToast(t('updated', { count: String(next.sources[0]?.cases.length ?? 0) }))
     } catch {
       showToast(t('updateFailed'), true)
@@ -427,9 +665,42 @@ export const InspirationView: FC<{ locale?: LocaleService | undefined; onUseProm
     }
   }
 
-  return <section className="dsh-ig-inspiration" aria-label={t('title')}>
+  return <MotionHome><section ref={scope} className={'dsh-ig-inspiration ig-home-page'+(filters?' ig-idea-filtering':'')} aria-label={t('title')}>
+    <div className="ig-idea-layout">
+    <div className="ig-idea-hero">
+      <div className="ig-idea-wing ig-idea-left">{['441', '529', '540'].map(art)}</div>
+      <div className="ig-idea-wing ig-idea-right">{['435', '542', '519'].map(art)}</div>
+      <div className="ig-idea-main">
+        <div className="ig-idea-title">
+          <svg viewBox="0 0 52 52" width="46" height="46" fill="none" aria-hidden="true">
+            <path d="M26 1C26 15 34 25 51 26C34 26 26 35 26 51C26 35 18 26 1 26C18 26 26 15 26 1Z" fill="currentColor" />
+            <path d="M43 1Q43 9 52 10Q43 11 43 19Q42 11 34 10Q42 9 43 1Z" fill="currentColor" />
+          </svg>
+          <h2>今天想创作什么？</h2>
+        </div>
+        <div className="ig-idea-paths">
+          {paths.map((x) => (
+            <button key={x.key} aria-pressed={x === intent} onClick={() => choose(x)}>
+              {x === intent && <Pill id="path" />}
+              <x.icon size={16} />
+              {x.label}
+              {x === intent && <X size={12} />}
+            </button>
+          ))}
+        </div>
+        <Creation
+          home={home}
+          paris={() => remix(main?.cases.find((c) => c.id === '540') ?? null, main)}
+          pending={referenceBusy}
+          intent={intent}
+        />
+      </div>
+    </div>
+    <div className="ig-idea-feed">
     <header className="dsh-ig-inspiration-head">
-      <div><p className="dsh-ig-inspiration-kicker">{t('kicker')}</p><h1>{t('title')}</h1><p className="dsh-ig-inspiration-subtitle">{t('subtitle')}</p></div>
+
+      <motion.h1 key={intent?.key||"all"} initial={{opacity:0,y:5}} animate={{opacity:1,y:0}}>{intent?.label || "灵感库"}<small>{!composerActive&&!characterActive?matchingCases.length:""}</small></motion.h1>
+      {!composerActive&&!characterActive&&<button type="button" className="ig-idea-filter" aria-expanded={filters} onClick={()=>setFilters(!filters)}><SlidersHorizontal size={15}/>{filters?"收起筛选":(search||style||scene||category||onlyFavorites)?"已筛选":"搜索与筛选"}</button>}
       <div className="dsh-ig-inspiration-head-actions">
         <button
           type="button"
@@ -471,9 +742,9 @@ export const InspirationView: FC<{ locale?: LocaleService | undefined; onUseProm
               key={item.id}
               type="button"
               role="tab"
-              aria-selected={!composerActive && item.id === source?.id}
-              className={`dsh-ig-inspiration-source-chip ${!composerActive && item.id === source?.id ? 'is-active' : ''}`}
-              onClick={() => switchSource(item.id)}
+              aria-selected={!composerActive && !characterActive && item.id === source?.id}
+              className={`dsh-ig-inspiration-source-chip ${!composerActive && !characterActive && item.id === source?.id ? 'is-active' : ''}`}
+              onClick={() => {if(item.id!==catalog.sources[0]?.id)home.setDraft(d=>({...d,scene:""}));switchSource(item.id)}}
             >
               {item.label}
             </button>
@@ -488,6 +759,18 @@ export const InspirationView: FC<{ locale?: LocaleService | undefined; onUseProm
             <Sparkles size={11} />
             {t('composeTab')}
           </button>
+          {onCharacterRecipeChange !== undefined && onUseCharacterRecipe !== undefined ? (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={characterActive}
+              className={`dsh-ig-inspiration-source-chip ${characterActive ? 'is-active' : ''}`}
+              onClick={() => switchSource('character-reference')}
+            >
+              <Sparkles size={11} />
+              {pickLocaleText(language, { zh: '角色制作', en: 'Character maker', fr: 'Créateur de personnage', ru: 'Конструктор персонажа' })}
+            </button>
+          ) : null}
         </div>
       ) : null}
       {composerActive ? (
@@ -496,10 +779,21 @@ export const InspirationView: FC<{ locale?: LocaleService | undefined; onUseProm
           selection={baoyuSelection}
           onChange={setBaoyuSelection}
           onUsePrompt={onUsePrompt}
+          onSendToCanvas={onSendToCanvas}
+        />
+      ) : characterActive && onCharacterRecipeChange !== undefined && onUseCharacterRecipe !== undefined ? (
+        <CharacterReferenceView
+          locale={locale}
+          selection={characterRecipe}
+          onSelectionChange={onCharacterRecipeChange}
+          onUseRecipe={onUseCharacterRecipe}
+            onUseSession={onUseCharacterRecipeToSession}
         />
       ) : <>
-      <div className="dsh-ig-inspiration-toolbar">
-        <label className="dsh-ig-inspiration-search"><Search size={15} /><input value={search} onChange={event => setSearch(event.target.value)} placeholder={t('search')} /></label>
+      <AnimatePresence initial={false}>{filters&&<motion.div className="ig-home-filters" initial={{height:0,opacity:0}} animate={{height:"auto",opacity:1}} exit={{height:0,opacity:0}}><div className="dsh-ig-inspiration-toolbar">
+        <div className="dsh-ig-inspiration-search"><Search size={15} /><input value={search} onChange={event => setSearch(event.target.value)} placeholder={t('search')} aria-label={t('search')} />
+          {search && <button type="button" aria-label={language === 'zh' ? '清除搜索' : 'Clear search'} onClick={() => setSearch('')}><X size={15}/></button>}
+        </div>
         <button
           type="button"
           className={`dsh-ig-inspiration-fav-filter ${onlyFavorites ? 'is-active' : ''}`}
@@ -527,8 +821,9 @@ export const InspirationView: FC<{ locale?: LocaleService | undefined; onUseProm
           type="button"
           className={`dsh-ig-inspiration-catnav-chip ${category === '' && activeCategory === '' ? 'is-active' : ''}`}
           onClick={() => {
-            if (category !== '') setCategory('')
-            listRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+            setCategory('')
+            setActiveCategory('')
+            listRef.current?.scrollIntoView({ behavior: 'instant', block: 'start' })
           }}
         >
           <span>{t('allCategories')}</span>
@@ -551,7 +846,7 @@ export const InspirationView: FC<{ locale?: LocaleService | undefined; onUseProm
             </button>
           )
         })}
-      </nav>
+      </nav></motion.div>}</AnimatePresence>
       <div className="dsh-ig-inspiration-layout">
         <div>
           <div className="dsh-ig-inspiration-summary">
@@ -574,9 +869,9 @@ export const InspirationView: FC<{ locale?: LocaleService | undefined; onUseProm
                       <em>{categoryCounts.get(group.name) ?? group.items.length}</em>
                     </h3>
                     <div className="dsh-ig-inspiration-grid">
-                      {group.items.map(item => (
+                      {group.items.map((item,order) => (
                         <InspirationCard
-                          key={item.id}
+                          key={source.id+":"+item.id} order={order} rearrange={[intent?.key,category,style,scene,search,onlyFavorites,filters,home.draft.mode,home.draft.files.length,!!home.draft.style].join("|")}
                           item={item}
                           sourceId={source.id}
                           sourceRevision={source.imageRevision ?? source.version}
@@ -585,6 +880,7 @@ export const InspirationView: FC<{ locale?: LocaleService | undefined; onUseProm
                           language={language}
                           featuredLabel={t('featured')}
                           retryLabel={t('retry')}
+                          onRemix={()=>void remix(item)}
                           onSelect={() => { setSelected(item); setCopied(false) }}
                           onToggleFavorite={() => toggleFavorite(item.id)}
                         />
@@ -601,13 +897,18 @@ export const InspirationView: FC<{ locale?: LocaleService | undefined; onUseProm
             </>
           )}
         </div>
-        <aside className="dsh-ig-inspiration-inspector">
-          {selected === null ? (
-            <div className="dsh-ig-inspiration-inspector-empty"><ImageIcon size={28} /><span>{t('selectHint')}</span></div>
-          ) : (
-            <>
+        <AnimatePresence>{selected&&<Overlay key="detail" close={()=>setSelected(null)}>
+        <aside className="dsh-ig-inspiration-inspector" role="dialog" aria-label="灵感详情" onClick={e=>e.stopPropagation()}>
+        <button className="ig-home-x" aria-label="关闭详情" onClick={()=>setSelected(null)}><X size={17}/></button>
               <div
                 className="dsh-ig-inspiration-inspector-image"
+                role="button" tabIndex={0} aria-label={t('zoomHint')}
+                onKeyDown={event => {
+                  if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+                    event.preventDefault()
+                    event.currentTarget.click()
+                  }
+                }}
                 onClick={() => setLightboxCase({ sourceId: source.id, caseId: selected.id, revision: source.imageRevision ?? source.version, title: selected.title, alt: selected.imageAlt })}
                 title={t('zoomHint')}
               >
@@ -634,39 +935,43 @@ export const InspirationView: FC<{ locale?: LocaleService | undefined; onUseProm
                   <span>{translateTag(selected.category, language)}</span>
                   {selected.styles.slice(0, 3).map(item => <span key={item}>{translateTag(item, language)}</span>)}
                 </div>
+                <button className="ig-home-remix" disabled={referenceBusy} onClick={()=>void remix(selected)}><Sparkles size={15}/>{referenceBusy?'准备中…':'做同款'}</button>
                 <div className="dsh-ig-inspiration-prompt-label"><span>{t('prompt')}</span><span>{selected.prompt.length}</span></div>
                 <p className="dsh-ig-inspiration-prompt">{selected.prompt}</p>
                 <div className="dsh-ig-inspiration-actions">
                   <button type="button" onClick={() => void copyPrompt()}>{copied ? <Check size={14} /> : <Clipboard size={14} />}{copied ? t('copied') : t('copy')}</button>
                   {selected.sourceUrl ?? selected.githubUrl ? <a className="dsh-ig-inspiration-source-link" href={selected.sourceUrl ?? selected.githubUrl} target="_blank" rel="noreferrer"><ExternalLink size={14} />{t('source')}</a> : <span /> }
-                  <button type="button" className="dsh-ig-inspiration-use" onClick={() => onUsePrompt(selected.prompt)}><Sparkles size={14} />{t('use')}</button>
+                  <button type="button" className="dsh-ig-inspiration-use is-secondary" onClick={() => onUsePrompt(selected.prompt)}><Sparkles size={14} />使用提示词 · 图片工作台</button>
                   {onUseReference !== undefined ? (
                     <button type="button" className="dsh-ig-inspiration-use is-secondary" disabled={referenceBusy} onClick={() => { void useSelectedReference() }}>
                       <ImagePlus size={14} />{referenceBusy ? t('referenceLoading') : t('useReference')}
                     </button>
                   ) : null}
+                  {onSendToCanvas !== undefined ? (
+                    <button type="button" className="dsh-ig-inspiration-use is-secondary" disabled={referenceBusy} onClick={() => { void sendSelectedToCanvas() }}>
+                      <Frame size={14} />{referenceBusy ? t('sendToCanvasLoading') : t('sendToCanvas')}
+                    </button>
+                  ) : null}
                 </div>
               </div>
-            </>
-          )}
-        </aside>
+        </aside></Overlay>}</AnimatePresence>
       </div>
       </>}
     </>}
 
     {/* 大图弹窗全屏查看 (Lightbox Modal) */}
     {lightboxCase !== null && (
-      <div className="dsh-ig-inspiration-lightbox" onClick={() => setLightboxCase(null)}>
-        <div className="dsh-ig-inspiration-lightbox-content" onClick={e => e.stopPropagation()}>
-          <button type="button" className="dsh-ig-inspiration-lightbox-close" onClick={() => setLightboxCase(null)} aria-label={t('close')}>
-            <X size={18} />
+      <StudioViewer lang={language} title={lightboxCase.title} prompt={selected?.prompt ?? ''}
+        close={() => setLightboxCase(null)} actions={selected && (
+          <button type="button" className="dsh-ig-lightbox-btn" disabled={referenceBusy}
+            onClick={() => { setLightboxCase(null); void remix(selected) }}>
+            <Sparkles size={15}/>{language === 'zh' ? '做同款' : 'Use this style'}
           </button>
-          <div className="dsh-ig-inspiration-lightbox-img-wrap">
+        )}>
+          <div className="dsh-ig-lightbox-img-wrap ig-viewer-art" onClick={e=>e.stopPropagation()}>
             <InspirationImage sourceId={lightboxCase.sourceId} caseId={lightboxCase.caseId} revision={lightboxCase.revision} alt={lightboxCase.alt} retryLabel={t('retry')} />
           </div>
-          <div className="dsh-ig-inspiration-lightbox-caption">{lightboxCase.title}</div>
-        </div>
-      </div>
+      </StudioViewer>
     )}
 
     {/* 清理缓存二次确认弹窗 */}
@@ -698,6 +1003,7 @@ export const InspirationView: FC<{ locale?: LocaleService | undefined; onUseProm
       </div>
     )}
 
+    </div></div>
     {/* 全局浮动轻量 Toast 提示（2.4 秒自动消失） */}
     {toast !== null && (
       <div className={`dsh-ig-inspiration-toast ${toast.isError ? 'is-error' : 'is-success'}`} role="status">
@@ -705,7 +1011,7 @@ export const InspirationView: FC<{ locale?: LocaleService | undefined; onUseProm
         <span>{toast.text}</span>
       </div>
     )}
-  </section>
+  </section></MotionHome>
 }
 
 const BaoyuComposerPanel: FC<{
@@ -713,11 +1019,13 @@ const BaoyuComposerPanel: FC<{
   selection: BaoyuSelection
   onChange(next: BaoyuSelection): void
   onUsePrompt(prompt: string): void
-}> = ({ language, selection, onChange, onUsePrompt }) => {
+  onSendToCanvas?: ((item: { id: string; title: string; prompt: string; asStyleCard?: boolean | undefined }) => void) | undefined
+}> = ({ language, selection, onChange, onUsePrompt, onSendToCanvas }) => {
   const [copied, setCopied] = useState(false)
   const [copyFailed, setCopyFailed] = useState(false)
   const tr = (key: CopyKey, params?: Record<string, string>): string => {
-    let text: string = COPY[language][key] ?? COPY.zh[key]
+    const copy = language === 'zh' ? COPY.zh : COPY.en
+    let text: string = copy[key] ?? COPY.en[key]
     if (params) {
       for (const [k, v] of Object.entries(params)) {
         text = text.replace(`{${k}}`, v)
@@ -819,6 +1127,22 @@ const BaoyuComposerPanel: FC<{
           <Sparkles size={13} />
           <span>{tr('composeUse')}</span>
         </button>
+        {onSendToCanvas !== undefined ? (
+          <button
+            type="button"
+            className="dsh-ig-baoyu-btn"
+            disabled={prompt === ''}
+            onClick={() => onSendToCanvas({
+              id: `baoyu-${Date.now()}`,
+              title: language === 'zh' ? '宝玉维度组合' : 'Baoyu prompt',
+              prompt,
+              asStyleCard: false,
+            })}
+          >
+            <Frame size={13} />
+            <span>{tr('composeSendToCanvas')}</span>
+          </button>
+        ) : null}
         {copyFailed ? <span className="dsh-ig-baoyu-required">{tr('copyFailed')}</span> : null}
       </div>
       {prompt !== '' ? (
@@ -832,6 +1156,8 @@ const BaoyuComposerPanel: FC<{
 }
 
 const InspirationCard: FC<{
+  order:number
+  rearrange:string
   item: InspirationCase
   sourceId: string
   sourceRevision: string
@@ -840,11 +1166,13 @@ const InspirationCard: FC<{
   language: Language
   featuredLabel: string
   retryLabel?: string | undefined
+  onRemix(): void
   onSelect(): void
   onToggleFavorite(): void
-}> = ({ item, sourceId, sourceRevision, selected, isFavorited, language, featuredLabel, retryLabel, onSelect, onToggleFavorite }) => (
-  <button type="button" className={`dsh-ig-inspiration-card ${selected ? 'is-selected' : ''}`} onClick={onSelect}>
+}> = ({ item, sourceId, sourceRevision, selected, isFavorited, language, featuredLabel, retryLabel, order, rearrange, onRemix, onSelect, onToggleFavorite }) => (
+    <motion.div layout={order<24?"position":false} layoutDependency={rearrange} initial={order<20?{opacity:0,y:13}:false} animate={{opacity:1,y:0}} transition={{opacity:{duration:.26,delay:Math.min(order,10)*.018},y:{duration:.38,delay:Math.min(order,10)*.018,ease:[.22,.8,.21,1]},layout:{duration:.38,ease:[.24,.79,.23,1]}}} whileTap={{scale:.985}} role="button" tabIndex={0} onKeyDown={e=>{if(e.target===e.currentTarget&&(e.key==="Enter"||e.key===" ")){e.preventDefault();onSelect()}}} className={`dsh-ig-inspiration-card ${selected ? 'is-selected' : ''}`} onClick={onSelect}>
     <div className="dsh-ig-inspiration-visual">
+      <button type="button" className="ig-idea-quick" onClick={e=>{e.stopPropagation();onRemix()}}>做同款 <ArrowUpRight size={14}/></button>
       {item.featured && <span className="dsh-ig-inspiration-featured"><Sparkles size={10} />{featuredLabel}</span>}
       <button
         type="button"
@@ -863,7 +1191,7 @@ const InspirationCard: FC<{
       <strong>{item.title}</strong>
       <span>{translateTag(item.category, language)}</span>
     </div>
-  </button>
+  </motion.div>
 )
 
 const InspirationImage: FC<{ sourceId: string; caseId: string; revision: string; alt: string; retryLabel?: string | undefined }> = ({ sourceId, caseId, revision, alt, retryLabel = 'Retry' }) => {

@@ -1,4 +1,3 @@
-import './tl/css-supports-shim.js';
 import type { Context } from '@deepseek-ai/cordis';
 import { type SettingsScopeSnapshot } from './settings-state.js';
 export type { SettingsScopeSnapshot } from './settings-state.js';
@@ -9,7 +8,8 @@ export interface SettingsScope<T> {
     set(field: string, value: unknown): Promise<boolean | void>;
 }
 import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
-import { type ComfyUIWorkflowEntry, type OpenAICompatChannel, type ImageProvider } from '../shared.js';
+import { type CloudImageProvider, type ComfyUIWorkflowEntry, type CustomImageProtocol, type OpenAICompatChannel, type ImageProvider } from '../shared.js';
+import { type VideoChannelSettings } from '../video-config.js';
 import { type LocaleService } from './gallery-view.js';
 export { GeneratedImageCard, GeneratedImagesCard, PromotedImageResultNode } from './image-result-view.js';
 import { type ProviderProxySettings } from '../proxy-settings.js';
@@ -22,22 +22,28 @@ interface ImageSettings {
     googleNative?: boolean;
     openaiBaseURL?: string;
     openaiModel?: string;
+    imageModels?: Partial<Record<CloudImageProvider, string[]>>;
+    imageModelsExcluded?: Partial<Record<CloudImageProvider, string[]>>;
     openaiSizes?: Record<string, Record<string, string>>;
     openaiCompatLabel?: string;
     openaiCompatBaseURL?: string;
     openaiCompatModel?: string;
     openaiCompatModels?: string[];
+    openaiCompatExcludedModels?: string[];
     openaiCompatChannels?: OpenAICompatChannel[];
     openaiCompatActiveChannel?: string;
     openaiCompatSupportsGif?: boolean;
     openaiCompatEditModel?: string;
+    videoChannels?: Record<string, Partial<VideoChannelSettings>>;
+    videoSource?: string;
     openaiCompatSizes?: Record<string, Record<string, string>>;
+    openaiCompatCustomProtocol?: CustomImageProtocol;
     openaiCompatQuality?: string;
     openaiCompatQualityOptions?: string[];
     openaiCompatExtraBody?: Record<string, unknown>;
     openaiCompatEditSizeMode?: 'auto' | 'selected';
     /** Edit-request shape for the openai-compat relay (#41); see src/config.ts. `modelscopeAsync` also switches generation to the async task flow (#140). */
-    openaiCompatEditFormat?: 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'modelscopeAsync';
+    openaiCompatEditFormat?: 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'modelscopeAsync' | 'openrouterJson';
     providerProxies?: ProviderProxySettings;
     /** Extra JSON fields merged into the JSON edit body; ignored in multipart mode. */
     openaiCompatEditExtra?: Record<string, unknown>;
@@ -62,9 +68,9 @@ interface ImageSettings {
     comfyuiWorkflowName?: string;
     comfyuiTimeoutMs?: number;
     saveToWorkspace?: boolean;
+    saveVideoToWorkspace?: boolean;
     workspaceFolder?: string;
     showProviderPill?: boolean;
-    tldrawLicenseKey?: string;
 }
 interface CredentialInfo {
     configured?: boolean;
@@ -100,7 +106,13 @@ interface SettingsFace {
     credentialEvents?: CredentialEvents | undefined;
 }
 type SettingsCardProps = PropsRuntime<'plugins.bundle.config'> & InjectFace<SettingsFace>;
-/** Current DSH serves live settings by the Loader entry id through configForms. */
+/**
+ * Required browser services. The settings form reader is deliberately absent:
+ * DSH 0.1.7 serves it as `configForms` (keyed by the Loader entry id) while
+ * 0.1.5/0.1.6 expose `settingsScope` (keyed by the legacy namespace), so it is
+ * probed at runtime in `apply`. A static inject of either name would park this
+ * fiber forever on hosts from the other generation — the issue #55 failure.
+ */
 export declare const inject: string[];
 /** Mount the settings card, generated-image card, and native conversation gallery view. */
 export declare function apply(ctx: Context): void;

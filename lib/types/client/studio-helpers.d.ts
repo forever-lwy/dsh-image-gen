@@ -1,6 +1,7 @@
 import { type FC } from 'react';
 import type { ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment';
 import { type StudioProviderProfile } from '../shared.js';
+import { type UiLanguage } from './locale-language.js';
 import type { FavoriteFolder, GalleryItem } from './gallery-store.js';
 export declare const BatchCanvasItem: FC<{
     item: GalleryItem;
@@ -19,28 +20,33 @@ export declare const FieldSelect: FC<{
         label: string;
     }>;
     onChange(value: string): void;
+    disabled?: boolean;
+    title?: string;
 }>;
 export declare function localizeRatioOptions(options: Array<{
     value: string;
     label: string;
-}>, lang: 'zh' | 'en'): Array<{
+}>, lang: UiLanguage): Array<{
     value: string;
     label: string;
 }>;
 export declare function localizeQualityOptions(options: Array<{
     value: string;
     label: string;
-}>, lang: 'zh' | 'en'): Array<{
+}>, lang: UiLanguage): Array<{
     value: string;
     label: string;
 }>;
 /** The host labels Studio providers in Chinese; channel names the user typed pass through. */
-export declare function studioProfileLabel(profile: Pick<StudioProviderProfile, 'provider' | 'channel' | 'label'>, lang: 'zh' | 'en'): string;
+export declare function studioProfileLabel(profile: Pick<StudioProviderProfile, 'provider' | 'channel' | 'label'>, lang: UiLanguage): string;
+export type ComfyUIStatusKey = 'comfyuiChecking' | 'comfyuiNoGenerateWorkflow' | 'comfyuiNoEditWorkflow' | 'comfyuiNotConnected';
+/** 按探测状态与当前模式返回 ComfyUI 不可用时的文案键，避免图生图模式下误报“请切换到图生图”。 */
+export declare function comfyUIStatusKey(pending: boolean, online: boolean | undefined, mode: 'generate' | 'edit'): ComfyUIStatusKey;
 /** Re-localize the host's `standard · WxH` tier label; other tier labels are language-neutral. */
 export declare function localizeResolutionOptions(options: Array<{
     value: string;
     label: string;
-}>, lang: 'zh' | 'en'): Array<{
+}>, lang: UiLanguage): Array<{
     value: string;
     label: string;
 }>;
@@ -53,7 +59,7 @@ export declare const RecentItem: import("react").MemoExoticComponent<({ item, ac
     item: GalleryItem;
     active: boolean;
     mode: "select" | "favorite";
-    lang: "zh" | "en";
+    lang: UiLanguage;
     actions: RecentItemActions;
 }) => import("react").JSX.Element>;
 export declare const FavoriteFolderBar: FC<{

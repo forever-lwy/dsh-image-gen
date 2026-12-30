@@ -1,3 +1,5 @@
+/** Pure ComfyUI API-workflow validation and placeholder injection. */
+import { type ComfyUIWorkflowEntry } from './shared.js';
 export declare const COMFYUI_PROMPT_PLACEHOLDER = "{{prompt}}";
 export declare const COMFYUI_SEED_PLACEHOLDER = "{{seed}}";
 export declare const COMFYUI_IMAGE_PLACEHOLDER = "{{image}}";
@@ -8,6 +10,10 @@ export declare const COMFYUI_DEFAULT_SIZE: {
     readonly width: 1024;
     readonly height: 1024;
 };
+/** Aspect ratios with a known pixel bucket, in picker order. */
+export declare const COMFYUI_ASPECT_RATIOS: readonly string[];
+/** Largest seed ComfyUI samplers accept from {{seed}} (32-bit unsigned). */
+export declare const COMFYUI_MAX_SEED = 4294967295;
 export interface ComfyUISize {
     width: number;
     height: number;
@@ -17,13 +23,21 @@ export interface ComfyUISize {
  * mapped to its bucket. Undefined when the call names neither.
  */
 export declare function comfyUIRequestedSize(size: string | undefined, aspectRatio: string | undefined): ComfyUISize | undefined;
-/** What a workflow can take from a call: how many source images, and whether a frame size. */
+/** What a workflow can take from a call: how many source images, whether a frame size, and whether a seed. */
 export interface ComfyUIWorkflowSlots {
     images: number;
     size: boolean;
+    /** True when some input holds {{seed}} (or the legacy %seed%); without it a seed changes nothing. */
+    seed: boolean;
 }
 /** Inspect the placeholders of an imported workflow without preparing it. */
 export declare function comfyUIWorkflowSlots(workflowJson: string): ComfyUIWorkflowSlots;
+export type VideoWorkflowStatus = 'video' | 'custom' | 'image-input' | 'no-video' | 'invalid';
+/** Inspect API nodes, never prompt text, metadata or file names. A custom saver
+ * cannot be verified offline, so the settings editor asks before importing it. */
+export declare function inspectVideoWorkflow(json: string): Exclude<VideoWorkflowStatus, 'invalid'>;
+export declare function videoWorkflowStatus(entry: ComfyUIWorkflowEntry): VideoWorkflowStatus;
+export declare function usableVideoWorkflow(entry: ComfyUIWorkflowEntry): boolean;
 type JsonRecord = Record<string, unknown>;
 /** Validate imported JSON without exposing workflow graph details to callers. */
 export declare function validateComfyUIWorkflowJson(workflowJson: string): void;

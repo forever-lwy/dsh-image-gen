@@ -23,6 +23,8 @@ export declare function editSeedreamImage(input: WithProviderTransport & {
      * image to carry an alpha channel — see `arkOutputBody`.
      */
     arkOptions?: ArkOutputOptions;
+    /** Called once when Ark rejects a transparent edit and the request is retried without `background`. */
+    onTransparentBackgroundDropped?: () => void;
 }): Promise<GeneratedCompatibleImage>;
 export declare function imageEndpoint(baseURL: string): string;
 export declare function toDataUrl(image: {

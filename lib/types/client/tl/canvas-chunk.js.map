@@ -1,1 +1,1 @@
-{"version":3,"file":"canvas-chunk.js","sourceRoot":"","sources":["../../../../src/client/tl/canvas-chunk.ts"],"names":[],"mappings":"AAAA;;;;GAIG;AACH,+EAA+E;AAC/E,OAAO,wBAAwB,CAAA;AAC/B,OAAO,EAAE,cAAc,EAAE,MAAM,uBAAuB,CAAA;AACtD,OAAO,EAAE,MAAM,EAAE,MAAM,aAAa,CAAA"}
+{"version":3,"file":"canvas-chunk.js","sourceRoot":"","sources":["../../../../src/client/tl/canvas-chunk.ts"],"names":[],"mappings":"AAAA,OAAO,EAAE,YAAY,EAAE,mBAAmB,EAAE,sBAAsB,EAAE,wBAAwB,EAAE,MAAM,4BAA4B,CAAA;AAChI,OAAO,EAAE,MAAM,EAAE,MAAM,qBAAqB,CAAA"}

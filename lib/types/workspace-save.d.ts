@@ -59,10 +59,14 @@ export declare function saveImageToWorkspace(options: {
     data: Uint8Array;
     signal?: AbortSignal;
 }): Promise<string>;
-/** Discover all DSH workspace paths recorded in local application storage. */
-export declare function getDshWorkspaceRoots(): Promise<string[]>;
-/** Discover detailed workspace records from DSH workspace.json storage. */
-export declare function getDshWorkspacesFull(): Promise<StudioWorkspaceInfo[]>;
+interface WorkspaceContext {
+    get?(name: 'workspaceRegistry'): unknown;
+}
+/** Prefer the live registry, including an empty list. File-only hosts use v2 paths or v3 main directories. */
+export declare function getDshWorkspacesFull(ctx?: WorkspaceContext): Promise<StudioWorkspaceInfo[]>;
+export declare function getDshWorkspaceRoots(ctx?: WorkspaceContext): Promise<string[]>;
+/** A session belongs to one workspace even when several share a main directory. */
+export declare function canvasWorkspaceId(workspaces: StudioWorkspaceInfo[], cwd?: string, sessionId?: string): string | undefined;
 /**
  * Verify whether a candidate path lives within an allowed DSH workspace root.
  * Resolves symlinks via `realpath` to prevent symlink traversal attacks.
@@ -89,3 +93,4 @@ export declare function deleteImageByAttachmentIdFromWorkspace(attachmentId: str
     folder?: string | undefined;
     allowedWorkspaceRoots?: Iterable<string> | undefined;
 }): Promise<boolean>;
+export {};

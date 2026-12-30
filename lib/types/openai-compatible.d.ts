@@ -1,6 +1,7 @@
 import type { ImageMediaType } from '@deepseek-ai/dsh-attachment';
 import { type WithProviderTransport } from './provider-transport.js';
 import { type ArkOutputOptions } from './shared.js';
+import { type CustomImageProtocol } from './custom-image-protocol.js';
 /**
  * What an images request can return: the raster types the attachment layer
  * stores, plus the SVG document `output_format: 'svg'` produces.
@@ -64,13 +65,15 @@ export declare function generateOpenAICompatibleImage(input: WithProviderTranspo
      * edit format, so every other relay keeps today's request shape untouched.
      */
     asyncImages?: boolean;
+    /** Optional declarative JSON template override for `openai-compat` channels. */
+    customProtocol?: CustomImageProtocol;
 }): Promise<GeneratedCompatibleImage>;
 /**
  * How the edits endpoint expects its request body (#41). `modelscopeAsync`
  * additionally switches generation itself to ModelScope's async task flow
  * (#140): submit → poll `/v1/tasks/{id}` → download `output_images`.
  */
-export type CompatEditFormat = 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'xaiJson' | 'qwenJson' | 'modelscopeAsync';
+export type CompatEditFormat = 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'xaiJson' | 'qwenJson' | 'modelscopeAsync' | 'openrouterJson';
 export declare function editOpenAICompatibleImage(input: WithProviderTransport & {
     apiKey: string;
     baseURL: string;
@@ -111,6 +114,8 @@ export declare function editOpenAICompatibleImage(input: WithProviderTransport &
      * aspect_ratio/resolution pair.
      */
     extraBody?: Readonly<Record<string, unknown>>;
+    /** Optional declarative JSON template override for custom image editing APIs. */
+    customProtocol?: CustomImageProtocol;
 }): Promise<GeneratedCompatibleImage>;
 /**
  * Models that fill every field keep retrying a GIF or SVG the upstream already

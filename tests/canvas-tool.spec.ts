@@ -24,7 +24,7 @@ function setup() {
 describe('canvas tool', () => {
   it('is one tool with a state and a view action', async () => {
     const { tool, count, mirror, persist } = setup()
-    expect(count).toBe(1)
+    expect(count).toBe(3) // one read tool plus storyboard and mutation actions
     expect(tool.name).toBe('canvas')
     expect(tool.parameters.properties.action.enum).toEqual(['state', 'view'])
     expect(tool.parameters.required).toEqual(['action'])

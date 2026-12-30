@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ImageAttachmentRef, ImageMediaType, StoredImageAttachment } from '@deepseek-ai/dsh-attachment';
 /** Dependencies required by the gallery export route. */
 export interface ZipRouteDeps {
+    readVideo?(id: string): Promise<Buffer>;
     readImage(ref: ImageAttachmentRef): Promise<StoredImageAttachment>;
     /** Optional raw-vault reader: archives prefer original bytes when present. */
     readVault?(key: string, mediaType?: string): Promise<{

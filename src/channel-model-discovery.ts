@@ -32,8 +32,10 @@ import type { Context } from '@deepseek-ai/cordis'
 import { withOpenAICompatChannel, type Config } from './config.js'
 import { resolveApiKey } from './credentials.js'
 import {
+  canonicalOfficialModelId,
   cloudCredentialRef,
   DEFAULT_OPENAI_COMPAT_CHANNEL_ID,
+  isOfficialImageProvider,
   resolveOpenAICompatChannel,
   resolveOpenAICompatChannels,
   studioModelOptionsForMode,
@@ -47,6 +49,7 @@ import {
   fetchOpenAIImageModels,
   probeTarget,
 } from './test-route.js'
+import { hasCustomImageProtocol } from './custom-image-protocol.js'
 
 /** How long one endpoint's catalog answers from cache, success or failure. */
 export const CHANNEL_MODEL_DISCOVERY_TTL_MS = 5 * 60_000
@@ -111,6 +114,7 @@ export function primeChannelModels(
   channel: OpenAICompatChannel,
   now: number = Date.now(),
 ): Promise<readonly string[]> {
+  if (hasCustomImageProtocol(channel.customProtocol)) return Promise.resolve([])
   const baseURL = channel.baseURL.trim()
   if (baseURL.length === 0) return Promise.resolve([])
   const key = cacheKeyFor(baseURL, channel.keyRef, config, 'openai-compat')
@@ -215,16 +219,31 @@ export async function discoverOfficialModels(
 }
 
 /** Configured first - that is user intent - then ids only the endpoint knows. */
-function mergedModels(configured: readonly string[], discovered: readonly string[]): string[] {
+function mergedModels(
+  configured: readonly string[],
+  discovered: readonly string[],
+  excluded: readonly string[] = [],
+  normalize: (model: string) => string = model => model,
+): string[] {
+  const blocked = new Set(excluded.map(value => normalize(value.trim())).filter(Boolean))
   const merged: string[] = []
   const seen = new Set<string>()
   for (const raw of [...configured, ...discovered]) {
-    const id = raw.trim()
-    if (id.length === 0 || seen.has(id)) continue
+    const id = normalize(raw.trim())
+    if (id.length === 0 || seen.has(id) || blocked.has(id)) continue
     seen.add(id)
     merged.push(id)
   }
   return merged
+}
+
+/** Models the user removed for this profile's provider or relay channel. */
+function excludedForProfile(profile: StudioProviderProfile, config: Config): readonly string[] {
+  if (profile.provider === 'openai-compat') {
+    return resolveOpenAICompatChannel(config, profile.channel).excludedModels ?? []
+  }
+  if (!isOfficialImageProvider(profile.provider)) return []
+  return config.imageModelsExcluded?.[profile.provider] ?? []
 }
 
 /**
@@ -244,6 +263,7 @@ export function withCachedChannelModels(
   const pending: OpenAICompatChannel[] = []
   const widened = new Map<string, string[]>()
   for (const channel of channels) {
+    if (hasCustomImageProtocol(channel.customProtocol)) continue
     const key = relayCacheKey(channel, config)
     if (key === undefined) continue
     const known = agedModels(key)
@@ -254,7 +274,7 @@ export function withCachedChannelModels(
     }
     // Aged out: still merged below so nothing leaves the picker, and queued for a refresh.
     if (!isFresh(key, now)) pending.push(channel)
-    if (known.length > 0) widened.set(channel.id, mergedModels(channel.models ?? [], known))
+    if (known.length > 0) widened.set(channel.id, mergedModels(channel.models ?? [], known, channel.excludedModels ?? []))
   }
   if (widened.size === 0) return { config, pending }
   // The legacy flat row is not stored in the array - it is rebuilt from the flat
@@ -300,7 +320,15 @@ export function withCachedOfficialModels(
   // whose entry merely aged out still merges the aged ids, so a selected model does
   // not leave the picker while the refresh runs.
   if (known === undefined) return { modelOptions: [...modelOptions], stale: true }
-  return { modelOptions: mergedModels(modelOptions, known), stale: !isFresh(key, now) }
+  return {
+    modelOptions: mergedModels(
+      modelOptions,
+      known,
+      config.imageModelsExcluded?.[provider] ?? [],
+      model => canonicalOfficialModelId(provider, model),
+    ),
+    stale: !isFresh(key, now),
+  }
 }
 
 /** Replace a profile generation options with a widened id list. */
@@ -349,10 +377,11 @@ function officialLookupKey(provider: CloudImageProvider, config: Config): string
 function profileCacheKey(profile: StudioProviderProfile, config: Config): string | undefined {
   if (profile.provider === 'openai-compat') {
     const channel = resolveOpenAICompatChannel(config, profile.channel)
+    if (hasCustomImageProtocol(channel.customProtocol)) return undefined
     const baseURL = channel.baseURL.trim()
     return baseURL.length === 0 ? undefined : cacheKeyFor(baseURL, channel.keyRef, config, 'openai-compat')
   }
-  return officialLookupKey(profile.provider as CloudImageProvider, config)
+  return isOfficialImageProvider(profile.provider) ? officialLookupKey(profile.provider, config) : undefined
 }
 
 /**
@@ -375,7 +404,11 @@ export function widenProfileModels(
   const known = agedModels(key)
   if (known === undefined) return { profile, refresh: true }
   const current = studioModelOptionsForMode(profile, 'generate').map(option => option.value)
-  const widened = mergedModels(current, known)
+  const official = isOfficialImageProvider(profile.provider) ? profile.provider : undefined
+  const normalize = official === undefined
+    ? (model: string) => model.trim()
+    : (model: string) => canonicalOfficialModelId(official, model)
+  const widened = mergedModels(current, known, excludedForProfile(profile, config), normalize)
   if (widened.length === 0) return { profile, refresh: !isFresh(key, now) }
   return { profile: withModelOptions(profile, widened), refresh: !isFresh(key, now) }
 }
@@ -387,8 +420,8 @@ export function refreshProfileModels(ctx: Context, config: Config, profile: Stud
     void primeChannelModels(ctx, config, channel).catch(() => undefined)
     return
   }
-  const provider = profile.provider as CloudImageProvider
-  if (isDiscoverableOfficial(provider)) {
+  const provider = profile.provider
+  if (isOfficialImageProvider(provider) && isDiscoverableOfficial(provider)) {
     void discoverOfficialModels(ctx, config, provider).catch(() => undefined)
   }
 }

@@ -5,7 +5,7 @@ export type ZipJobState = 'running' | 'done' | 'cancelled' | 'error';
 export declare function isValidZipToken(token: string): boolean;
 /** The SSE listener may connect first; createZipJob then fills in the total. */
 export declare function createZipJob(token: string, total: number): void;
-export declare function updateZipJob(token: string, done: number): void;
+export declare function updateZipJob(token: string, done: number, written?: number, skipped?: number): void;
 export declare function finishZipJob(token: string, state: Exclude<ZipJobState, 'running'>): void;
 export declare function isZipJobCancelled(token: string): boolean;
 export declare function cancelZipJob(token: string): boolean;

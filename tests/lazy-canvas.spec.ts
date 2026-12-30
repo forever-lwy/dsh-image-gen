@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { StudioTlCanvas, loadCanvasChunk, setCanvasChunkLoader, setCanvasStyleAnchor, type CanvasChunk } from '../src/client/tl/lazy-studio-canvas.js'
+import { StudioCanvas, loadCanvasChunk, setCanvasChunkLoader, setCanvasStyleAnchor, type CanvasChunk } from '../src/client/tl/lazy-studio-canvas.js'
 
 const root = join(fileURLToPath(new URL('.', import.meta.url)), '..')
 const clientDir = join(root, 'src', 'client')
@@ -41,24 +41,22 @@ afterEach(() => {
 })
 
 describe('lazy infinite canvas', () => {
-  it('keeps tldraw out of the main bundle: only the chunk entry reaches the canvas module', () => {
+  it('keeps React Flow out of the main bundle: only the chunk entry reaches the canvas module', () => {
     for (const file of sources(clientDir)) {
       const text = readFileSync(file, 'utf8')
       const name = relative(clientDir, file)
-      const valueImport = /^import (?!type )[^;]*from 'tldraw'/m.test(text)
-      if (valueImport) expect(name, `${name} imports tldraw at runtime`).toBe(join('tl', 'studio-tl-canvas.tsx'))
-      if (/from '\.\/(?:tl\/)?studio-tl-canvas\.js'/.test(text)) expect(name, `${name} pulls the canvas into the main bundle`).toBe(join('tl', 'canvas-chunk.ts'))
-      if (name !== join('tl', 'canvas-chunk.ts') && /from '\.\/(?:tl\/)?tl-css\.js'/.test(text)) throw new Error(`${name} pulls tldraw's stylesheet into the main bundle`)
+      if (/^(?:import|export) (?!type )[^;\n]*from '[^']*\/studio-canvas\.js'/m.test(text)) expect(name).toBe(join('tl', 'canvas-chunk.ts'))
+      if (name !== join('tl', 'canvas-chunk.ts') && /from '[^']*\/rf-css\.js'/.test(text)) throw new Error(`${name} pulls React Flow's stylesheet into the main bundle`)
     }
   })
 
-  it('loads the chunk once and slots tldraw CSS before the theme overrides', async () => {
+  it('loads the chunk once and slots React Flow CSS before the theme overrides', async () => {
     const doc: FakeDocument = fakeDocument()
     vi.stubGlobal('document', doc)
     const main = doc.createElement(); const theme = doc.createElement()
     doc.head.appendChild(main); doc.head.appendChild(theme)
     setCanvasStyleAnchor(theme as never)
-    const chunk = { StudioTlCanvas: () => null, TL_CSS: '.tl-container{}' } as unknown as CanvasChunk
+    const chunk = { StudioCanvas: () => null, RF_CSS: '.tl-container{}' } as unknown as CanvasChunk
     const loader = vi.fn(async () => chunk)
     setCanvasChunkLoader(loader)
     const [a, b] = await Promise.all([loadCanvasChunk(), loadCanvasChunk()])
@@ -74,17 +72,17 @@ describe('lazy infinite canvas', () => {
     expect(doc.head.children).toEqual([main, theme])
   })
 
-  it('passes the configured license to the editor across the lazy chunk boundary', async () => {
-    const editor = vi.fn((_props: { lang?: 'zh' | 'en'; licenseKey?: string | undefined }) => null)
-    setCanvasChunkLoader(async () => ({ StudioTlCanvas: editor, TL_CSS: '' }))
+  it('passes the workspace ID to the editor across the lazy chunk boundary', async () => {
+    const editor = vi.fn((_props: { lang?: 'zh' | 'en'; workspaceId?: string | undefined }) => null)
+    setCanvasChunkLoader(async () => ({ StudioCanvas: editor, RF_CSS: '' } as unknown as CanvasChunk))
     await loadCanvasChunk()
-    renderToStaticMarkup(createElement(StudioTlCanvas, { lang: 'en', licenseKey: 'test-license' }))
-    expect(editor.mock.calls[0]?.[0]).toMatchObject({ lang: 'en', licenseKey: 'test-license' })
+    renderToStaticMarkup(createElement(StudioCanvas, { lang: 'en', workspaceId: 'test-workspace' }))
+    expect(editor.mock.calls[0]?.[0]).toMatchObject({ lang: 'en', workspaceId: 'test-workspace' })
   })
 
   it('retries after a failed fetch instead of caching the failure', async () => {
     vi.stubGlobal('document', fakeDocument())
-    const chunk = { StudioTlCanvas: () => null, TL_CSS: '' } as unknown as CanvasChunk
+    const chunk = { StudioCanvas: () => null, RF_CSS: '' } as unknown as CanvasChunk
     const loader = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(chunk)
     setCanvasChunkLoader(loader)
     await expect(loadCanvasChunk()).rejects.toThrow('offline')

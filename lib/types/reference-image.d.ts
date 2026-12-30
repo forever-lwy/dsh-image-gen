@@ -47,6 +47,8 @@ export declare function resolveReferenceImages(input: {
     maxBytes?: number;
     signal: AbortSignal;
 }): Promise<ResolvedReferenceImage[]>;
+/** Index only images visible in the active conversation. Repeated references keep their original slot. */
+export declare function conversationFrame(messages: readonly Message[], index: number): ImageAttachmentRef;
 /** Find images in caller order, or every image in the newest image-bearing message. */
 export declare function findReferenceImages(messages: readonly Message[], sourceAttachmentIds?: readonly string[]): ImageAttachmentRef[];
 /** Find the newest matching image in the effective, replacement-aware history. */

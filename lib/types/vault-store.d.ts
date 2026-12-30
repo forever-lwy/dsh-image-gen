@@ -9,7 +9,6 @@ export interface SavedOriginal {
     bytes: number;
     mediaType: ImageMediaType;
 }
-export declare function resolveDshHome(home?: string): string;
 export declare function resolveVaultDir(home?: string): string;
 /** Resolve a configured vault path; relative values stay below the DSH home, not the process cwd. */
 export declare function resolveVaultPath(configured: string, home?: string): string;

@@ -6,7 +6,7 @@ const labels = {
   en: { preview: 'Image preview', close: 'Close', zoomIn: 'Zoom in', zoomOut: 'Zoom out', original: 'Original size', fit: 'Fit to window' },
 }
 type ViewerProps = { lang: keyof typeof labels; onClose(): void; children: ReactNode }
-const ViewerContext = createContext<Pick<ViewerProps, 'lang' | 'onClose'>>({ lang: 'zh', onClose() {} })
+export const ViewerContext = createContext<Pick<ViewerProps, 'lang' | 'onClose'>>({ lang: 'zh', onClose() {} })
 
 /** The modal top layer also covers the viewport in webviews that decline native fullscreen. */
 export function ImageLightbox({ lang, onClose, children }: ViewerProps) {

@@ -25,6 +25,8 @@ export declare function generateComfyUIImage(input: ComfyUIJobInput & {
     maxBytes: number;
     /** Frame size for {{width}} / {{height}}; the default applies when omitted. */
     size?: ComfyUISize;
+    /** Fixed {{seed}} to reproduce an earlier result; a random one when omitted. */
+    seed?: number;
 }): Promise<GeneratedComfyUIImage>;
 /**
  * Upload the source images, run the workflow, and return its first final
@@ -36,5 +38,6 @@ export declare function editComfyUIImage(input: ComfyUIJobInput & {
     sourceImages: readonly ComfyUISourceImage[];
     maxBytes: number;
     size?: ComfyUISize;
+    seed?: number;
 }): Promise<GeneratedComfyUIImage>;
 export {};

@@ -10,8 +10,10 @@ import type { AddressInfo } from 'node:net'
 import { DEFAULT_GOOGLE_MODEL, DEFAULT_OPENAI_MODEL, DEFAULT_SEEDREAM_MODEL, DEFAULT_DASHSCOPE_MODEL, DEFAULT_XAI_MODEL, DEFAULT_ZHIPU_MODEL } from '../src/config.js'
 import { channelSelectsGif, generateFromStudio, runPool, studioProfile, describeStudio, openAIRequestSize, withGenerationModel } from '../src/studio.js'
 import { parseStudioGenerateRequest, serveStudio } from '../src/studio-route.js'
-import { SUBSCRIPTION_PROVIDERS, DEFAULT_SUBSCRIPTION_MODELS, SUBSCRIPTION_TIMEOUT_MS, STUDIO_PROVIDERS, CLOUD_IMAGE_PROVIDERS, studioModelOptionsForMode, type StudioProvider, type SubscriptionProvider } from '../src/shared.js'
-import { CLOUD_CAPABILITIES, SUBSCRIPTION_CAPABILITIES } from '../src/capabilities.js'
+import { SUBSCRIPTION_PROVIDERS, DEFAULT_SUBSCRIPTION_MODELS, SUBSCRIPTION_TIMEOUT_MS, STUDIO_PROVIDERS, CLOUD_IMAGE_PROVIDERS, studioModelForMode, studioModelOptionsForMode, studioWatermarkCapability, type StudioProvider, type SubscriptionProvider } from '../src/shared.js'
+import { comfyUIStudioOnline, comfyUIStudioProfile, comfyUIStudioTimeoutMs } from '../src/studio-comfyui.js'
+import { PROVIDER_DEFAULT_QUALITY } from '../src/openai-output.js'
+import { CLOUD_CAPABILITIES, SUBSCRIPTION_CAPABILITIES, cloudCapability } from '../src/capabilities.js'
 import type { SubscriptionManager, SubscriptionVendor } from '../src/subscription/manager.js'
 import {
   fetchAttachmentBlob,
@@ -21,7 +23,7 @@ import {
   MAX_CACHE_COUNT,
 } from '../src/client/image-cache.js'
 import { formatRelativeTime, downloadBlobUrl } from '../src/client/browser-image-utils.js'
-import { conversationRegenerateRequest, gifOutputRequest } from '../src/client/conversation-regenerate.js'
+import { canRegenerateProvider, conversationRegenerateRequest, gifOutputRequest } from '../src/client/conversation-regenerate.js'
 import { gifBytes } from './gif-fixture.js'
 import {
   appendConversationImageRevision,
@@ -29,7 +31,10 @@ import {
   selectConversationImageRevision,
 } from '../src/client/conversation-image-revisions.js'
 import { imageVersionKey } from '../src/client/image-result-node.js'
-import { buildComparisonTargets, comparisonOptionUnion, initialComparisonProviders } from '../src/client/multi-model-compare.js'
+import { buildComparisonTargets, comparisonOptionUnion, comparisonReferenceLimit, comparisonReferencesCompatible, comparisonTargetKey, expandComparisonProfiles, initialComparisonProviders, runComparisonJobs } from '../src/client/multi-model-compare.js'
+import { isSettingsActionableError } from '../src/client/studio-view.js'
+import { comfyUIStatusKey } from '../src/client/studio-helpers.js'
+import { studioT } from '../src/client/studio-i18n.js'
 
 describe('multi-model comparison planning', () => {
   const profiles = [
@@ -108,9 +113,8 @@ describe('image workbench provider capabilities', () => {
 
     const seedream = studioProfile({}, 'seedream', true)
     expect(seedream).toMatchObject({ model: DEFAULT_SEEDREAM_MODEL, defaultRatio: 'auto', defaultQuality: '2K', configured: true })
-    // Seedream 5.0 pro (the default since 5.0/5.0 lite retire on 2026-11-24)
-    // takes 1K/1.5K/2K; the earlier models keep 2K/3K/4K, where 1K used to be
-    // a guaranteed upstream error.
+    // Seedream 5.5 takes 1K/1.5K/2K; the earlier models keep 2K/3K/4K, where
+    // 1K used to be a guaranteed upstream error.
     expect(seedream.ratioOptions.map(o => o.value)).toEqual(['auto', '1:1', '4:3', '3:4', '16:9', '9:16', '3:2', '2:3', '21:9'])
     expect(seedream.qualityOptions.map(o => o.value)).toEqual(['1K', '1.5K', '2K'])
     expect(studioProfile({ seedreamModel: 'doubao-seedream-5-5-261028' }, 'seedream', true).qualityOptions.map(o => o.value)).toEqual(['1K', '1.5K', '2K'])
@@ -119,9 +123,17 @@ describe('image workbench provider capabilities', () => {
     // A saved retired model, the former default among them, runs on its replacement.
     expect(studioProfile({ seedreamModel: 'doubao-seedream-5-0-260128' }, 'seedream', true).model).toBe(DEFAULT_SEEDREAM_MODEL)
 
+    const selected = studioProfile({
+      seedreamModel: DEFAULT_SEEDREAM_MODEL,
+      imageModels: { seedream: [DEFAULT_SEEDREAM_MODEL, 'doubao-seedream-5-0-flash-260915'] },
+    }, 'seedream', true)
+    expect(selected.modelOptions?.map(option => option.value)).toEqual([
+      DEFAULT_SEEDREAM_MODEL, 'doubao-seedream-5-0-flash-260915',
+    ])
+
     const dashscope = studioProfile({}, 'dashscope', true)
     expect(dashscope).toMatchObject({ model: DEFAULT_DASHSCOPE_MODEL, defaultRatio: '1:1', defaultQuality: '1K', configured: true })
-    expect(dashscope.ratioOptions.map(o => o.value)).toEqual(['1:1', '3:2', '2:3', '4:3', '3:4', '16:9', '9:16'])
+    expect(dashscope.ratioOptions.map(o => o.value)).toEqual(['1:1', '3:2', '2:3', '4:3', '3:4', '4:5', '5:4', '16:9', '9:16', '21:9'])
     expect(dashscope.qualityOptions.map(o => o.value)).toEqual(['512', '1K', '2K'])
 
     // xAI takes aspect_ratio+resolution, not size — the profile must not offer
@@ -135,6 +147,17 @@ describe('image workbench provider capabilities', () => {
     expect(zhipu).toMatchObject({ model: DEFAULT_ZHIPU_MODEL, defaultRatio: '1:1', defaultQuality: 'hd', configured: true })
     expect(zhipu.ratioOptions.map(o => o.value)).toEqual(['1:1', '3:2', '2:3', '4:3', '3:4', '16:9', '9:16'])
     expect(zhipu.qualityOptions.map(o => o.value)).toEqual(['hd'])
+  })
+
+  it('selects the Wan 2.7 DashScope capability without the sub-minimum 512 tier', () => {
+    const wan = cloudCapability('dashscope', 'wan2.7-image')
+    expect(wan.qualityOptions.map(option => option.value)).toEqual(['1K', '2K'])
+    expect(wan.defaultQuality).toBe('1K')
+    expect(wan.sizeFor?.('16:9', '512')).toBe('1664x928')
+    expect(wan.sizeFor?.('16:9', 'standard')).toBe('1664x928')
+    expect(wan.sizeFor?.('16:9', 'unknown')).toBe('1664x928')
+    expect(cloudCapability('dashscope', 'wan2.7-image-pro').qualityOptions.map(option => option.value)).toEqual(['1K', '2K'])
+    expect(cloudCapability('dashscope', 'qwen-image-3.0')).toBe(CLOUD_CAPABILITIES.dashscope)
   })
 
   it('sends DashScope 1:1 sizes from 512 through 2048 and keeps the historical mid size', async () => {
@@ -174,13 +197,12 @@ describe('image workbench provider capabilities', () => {
     }
   })
 
-  it('does not expose ComfyUI through the first workbench release', () => {
+  it('keeps ComfyUI out of the cloud profile builder (it has its own workflow rows)', () => {
     expect(() => studioProfile({}, 'comfyui' as never, true)).toThrow()
   })
 
-  it('lists subscription channels after the cloud rows', () => {
-    expect(STUDIO_PROVIDERS).toEqual([...CLOUD_IMAGE_PROVIDERS, ...SUBSCRIPTION_PROVIDERS])
-    expect(STUDIO_PROVIDERS).not.toContain('comfyui')
+  it('lists subscription channels after the cloud rows, then ComfyUI', () => {
+    expect(STUDIO_PROVIDERS).toEqual([...CLOUD_IMAGE_PROVIDERS, ...SUBSCRIPTION_PROVIDERS, 'comfyui'])
   })
 })
 
@@ -236,8 +258,14 @@ describe('image workbench request validation', () => {
     })).toThrow('5')
   })
 
-  it('rejects ComfyUI at the browser boundary and accepts long prompts', () => {
-    expect(() => parseStudioGenerateRequest({ ...base, provider: 'comfyui' as never })).toThrow('Provider')
+  it('accepts ComfyUI with an optional fixed seed and accepts long prompts', () => {
+    expect(parseStudioGenerateRequest({ ...base, provider: 'comfyui', model: 'flux', quality: 'workflow', seed: 42 }))
+      .toMatchObject({ provider: 'comfyui', model: 'flux', seed: 42 })
+    expect(() => parseStudioGenerateRequest({ ...base, seed: 42 })).toThrow('仅 ComfyUI 支持固定种子')
+    expect(() => parseStudioGenerateRequest({ ...base, provider: 'comfyui', model: 'flux', seed: -1 })).toThrow('种子')
+    expect(() => parseStudioGenerateRequest({ ...base, provider: 'comfyui', model: 'flux', seed: 1.5 })).toThrow('种子')
+    expect(() => parseStudioGenerateRequest({ ...base, provider: 'comfyui', model: 'flux', seed: 2 ** 32 })).toThrow('种子')
+    expect(() => parseStudioGenerateRequest({ ...base, provider: 'nope' as never })).toThrow('Provider')
     expect(() => parseStudioGenerateRequest({ ...base, prompt: '' })).toThrow('请输入提示词')
     expect(parseStudioGenerateRequest({ ...base, prompt: 'x'.repeat(20_000) })).toMatchObject({ prompt: 'x'.repeat(20_000) })
   })
@@ -335,14 +363,9 @@ describe('subscription workbench profiles', () => {
 })
 
 describe('workbench configuration projection', () => {
-  it('exposes a trimmed tldraw license key to the browser workbench', async () => {
-    const config = await describeStudio(studioCtx(), { tldrawLicenseKey: '  tldraw-abc123  ' })
-    expect(config.tldrawLicenseKey).toBe('tldraw-abc123')
-  })
-
-  it('omits the tldraw license key when unset or blank', async () => {
+  it('omits deprecated tldraw license keys from workbench projection', async () => {
+    expect(await describeStudio(studioCtx(), { tldrawLicenseKey: '  tldraw-abc123  ' })).not.toHaveProperty('tldrawLicenseKey')
     expect(await describeStudio(studioCtx(), {})).not.toHaveProperty('tldrawLicenseKey')
-    expect(await describeStudio(studioCtx(), { tldrawLicenseKey: '   ' })).not.toHaveProperty('tldrawLicenseKey')
   })
 })
 
@@ -430,6 +453,23 @@ describe('subscription workbench generation', () => {
     expect(result.provider).toBe('grok-sub')
     expect(result.items).toHaveLength(1)
     expect(ctx.attachments.saveImage).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the subscription original when the host normalizes the attachment', async () => {
+    const manager = stubSubscriptionManager({ 'grok-sub': { state: 'logged-in', email: 'user@example.com' } })
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-sub-vault-'))
+    try {
+      const result = await generateFromStudio(studioCtx(), { vaultDir: dir }, {
+        mode: 'generate', provider: 'grok-sub', model: DEFAULT_SUBSCRIPTION_MODELS['grok-sub'],
+        prompt: 'a lighthouse', ratio: 'auto', quality: '1k',
+      }, new AbortController().signal, undefined, manager)
+      const png = Buffer.from(TINY_PNG, 'base64')
+      const expected = { key: createHash('sha256').update(png).digest('hex'), bytes: png.byteLength, mediaType: 'image/png' }
+      expect(result.original).toEqual(expected)
+      expect(result.items[0]!.original).toEqual(expected)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('rejects subscription edits that arrive without any reference image', async () => {
@@ -620,6 +660,17 @@ describe('multi-image worker pool', () => {
 })
 
 describe('conversation and gallery image regeneration', () => {
+  it('edits the selected version using its real aspect, even after an auto-sized subscription result', () => {
+    const image = { provider: 'chatgpt-sub', model: 'gpt-image-2.6-flare', output: 'subscription' }
+    const ref = { attachmentId: 'chosen', width: 1254, height: 1254, bytes: 301, mediaType: 'image/png' as const }
+    expect(conversationRegenerateRequest(image, '只换帽子的颜色', undefined, ref))
+      .toMatchObject({ mode: 'edit', references: [{ attachment: ref }], ratio: '1:1', quality: 'auto' })
+    const other = { ...ref, attachmentId: 'other', width: 1536, height: 1024 }
+    expect(conversationRegenerateRequest(image, '换颜色', { ratio: 'auto', quality: 'high' }, other))
+      .toMatchObject({ mode: 'edit', references: [{ attachment: other }], ratio: '3:2', quality: 'high' })
+    expect(conversationRegenerateRequest(image, '从头画')).not.toHaveProperty('references')
+  })
+
   it('reuses provider output settings while allowing the prompt to change', () => {
     expect(conversationRegenerateRequest({
       provider: 'google', model: DEFAULT_GOOGLE_MODEL, output: '2:3, 2K',
@@ -660,7 +711,34 @@ describe('conversation and gallery image regeneration', () => {
     })
   })
 
+  it('can regenerate subscription images through the studio defaults', () => {
+    expect(conversationRegenerateRequest({
+      provider: 'grok-sub', model: 'grok-imagine-image-2.0', output: 'subscription',
+    }, '  another version  ')).toEqual({
+      mode: 'generate', provider: 'grok-sub', model: 'grok-imagine-image-2.0',
+      prompt: 'another version', ratio: 'auto', quality: '1k',
+    })
+    expect(conversationRegenerateRequest({
+      provider: 'google-sub', model: 'gemini-3.1-flash-image', output: 'subscription',
+    }, 'another version', { ratio: '16:9', quality: 'hd' })).toMatchObject({
+      provider: 'google-sub', ratio: '16:9', quality: 'hd',
+    })
+  })
+
+  it('allows subscription stills but limits animated regeneration to Studio GIF providers', () => {
+    for (const provider of ['chatgpt-sub', 'google-sub', 'grok-sub']) {
+      expect(canRegenerateProvider(provider, false)).toBe(true)
+      expect(canRegenerateProvider(provider, true)).toBe(false)
+    }
+    expect(canRegenerateProvider('openai', true)).toBe(true)
+    expect(canRegenerateProvider('openai-compat', true)).toBe(true)
+  })
+
   it('rejects providers not supported by the API workbench', () => {
+    expect(canRegenerateProvider('google')).toBe(true)
+    expect(canRegenerateProvider('grok-sub')).toBe(true)
+    expect(canRegenerateProvider('comfyui')).toBe(false)
+    expect(canRegenerateProvider('future-provider')).toBe(false)
     expect(() => conversationRegenerateRequest({
       provider: 'comfyui', model: 'workflow', output: 'API workflow',
     }, 'another version')).toThrow('Provider')
@@ -753,6 +831,40 @@ describe('conversation and gallery image regeneration', () => {
   })
 })
 
+it('survives canvas disconnect and returns the original result without resubmission', async () => {
+  const jobs = new Map()
+  let finish!: () => void
+  const result = new Promise<void>(resolve => { finish = resolve })
+  let signal!: AbortSignal
+  const generate = vi.fn(async (_: unknown, s: AbortSignal) => {
+    signal = s
+    await result
+    return { prompt: 'poster' } as never
+  })
+  const deps = { canvasJobs: jobs, generate, maxBodyBytes: 1024, describe: async () => ({} as never) }
+  const request = (method: string, key = 'a'.repeat(32)) => {
+    const req = Object.assign(Readable.from([JSON.stringify({
+      mode: 'generate', provider: 'google', model: 'test', prompt: 'poster', ratio: '1:1', quality: '1K',
+    })]), { method, headers: { 'content-type': 'application/json', 'x-canvas-job': key } }) as unknown as IncomingMessage
+    const res = Object.assign(new EventEmitter(), { writeHead: vi.fn(), write: vi.fn(), end: vi.fn(), destroyed: false, writableEnded: false })
+    const done = serveStudio(req, res as unknown as ServerResponse, deps)
+    return { res, done, read: async () => { await done; return JSON.parse(res.end.mock.calls[0]![0] as string) } }
+  }
+  const post = request('POST')
+  await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce())
+  post.res.destroyed = true
+  post.res.emit('close')
+  expect(signal.aborted).toBe(false)
+  expect(await request('GET').read()).toEqual({ pending: true })
+  expect(await request('GET', 'b'.repeat(32)).read()).toHaveProperty('error')
+  expect(await request('POST').read()).toEqual({ pending: true })
+  finish()
+  await post.done
+  expect(await request('GET').read()).toEqual({ prompt: 'poster' })
+  expect(await request('POST').read()).toEqual({ prompt: 'poster' })
+  expect(generate).toHaveBeenCalledOnce()
+})
+
 describe('real HTTP server cancellation with Fetch Abort', () => {
   let server: Server
   let serverUrl: string
@@ -768,6 +880,7 @@ describe('real HTTP server cancellation with Fetch Abort', () => {
     server = createServer(async (req, res) => {
       await serveStudio(req, res, {
         describe: async () => ({ providers: [], activeProvider: 'google' }),
+        comfyUIOnline: async () => true,
         generate: async (_input, signal) => {
           signal.addEventListener('abort', () => {
             serverAbortFired = true
@@ -794,6 +907,11 @@ describe('real HTTP server cancellation with Fetch Abort', () => {
 
   afterEach(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()))
+  })
+
+  it('serves local reachability separately from the workbench config', async () => {
+    expect(await (await fetch(serverUrl)).json()).toEqual({ providers: [], activeProvider: 'google' })
+    expect(await (await fetch(serverUrl + '?probe=comfyui')).json()).toEqual({ configured: true })
   })
 
   it('triggers upstream abort signal when browser fetch is aborted after body upload', async () => {
@@ -1157,7 +1275,7 @@ describe('generateFromStudio multi-image execution', () => {
         quality: '2K',
       },
       new AbortController().signal,
-    )).rejects.toThrow('Seedream 尚未配置 API Key，请先到 设置 > 插件 > 图像生成 配置')
+    )).rejects.toThrow('Seedream 尚未配置 API Key，请先在「图像生成」插件设置中配置')
     expect(fetchMock).not.toHaveBeenCalled()
   })
 })
@@ -1342,6 +1460,37 @@ describe('openai-compat model choices', () => {
     expect(withGenerationModel(editing, { ...request, model: 'gone' }).model).toBe('gone')
     expect(withGenerationModel(studioProfile(config, 'openai-compat', true), request).model).toBe('image-edit')
   })
+})
+
+describe('model selection fallback', () => {
+  it('treats a relay with selectable models but no default as configured', () => {
+    const profile = studioProfile({
+      openaiCompatBaseURL: 'https://relay.example/v1',
+      openaiCompatModel: '',
+      openaiCompatModels: ['image-a', 'image-b'],
+    }, 'openai-compat', true)
+    expect(profile).toMatchObject({ configured: true, model: 'image-a' })
+    expect(studioModelOptionsForMode(profile, 'generate').map(option => option.value)).toEqual(['image-a', 'image-b'])
+  })
+
+  it('uses the first allowed official model when the effective default is excluded', () => {
+    const google = studioProfile({
+      googleModel: DEFAULT_GOOGLE_MODEL,
+      imageModels: { google: [DEFAULT_GOOGLE_MODEL, 'gemini-3-pro-image'] },
+      imageModelsExcluded: { google: [DEFAULT_GOOGLE_MODEL] },
+    }, 'google', true)
+    expect(google).toMatchObject({ configured: true, model: 'gemini-3-pro-image' })
+    expect(studioModelOptionsForMode(google, 'generate').map(option => option.value)).toEqual(['gemini-3-pro-image'])
+
+    const seedream = studioProfile({
+      seedreamModel: DEFAULT_SEEDREAM_MODEL,
+      imageModels: { seedream: [DEFAULT_SEEDREAM_MODEL, 'doubao-seedream-5-0-flash-260915'] },
+      imageModelsExcluded: { seedream: [DEFAULT_SEEDREAM_MODEL] },
+    }, 'seedream', true)
+    expect(seedream).toMatchObject({ configured: true, model: 'doubao-seedream-5-0-flash-260915' })
+    expect(studioModelOptionsForMode(seedream, 'generate').map(option => option.value)).toEqual(['doubao-seedream-5-0-flash-260915'])
+  })
+
 })
 
 describe('openai-compat named channels', () => {
@@ -1595,7 +1744,9 @@ describe('streaming generation heartbeat', () => {
     // A channel whose extras select GIF counts as a GIF request without `output`.
     { provider: 'openai-compat' as const, timeoutMs: undefined, channelGif: true, expectedMs: 300_000 },
     { provider: 'openai-compat' as const, timeoutMs: 240_000, channelGif: true, expectedMs: 240_000 },
-  ])('uses the generation timeout budget for $provider ($timeoutMs, gif: $gif, channel GIF: $channelGif)', async ({ provider, timeoutMs, gif, channelGif, expectedMs }) => {
+    // ComfyUI brings its own budget (its configured timeout per image), not the cloud one.
+    { provider: 'comfyui' as const, timeoutMs: 5_000, providerTimeout: 70_000, expectedMs: 70_000 },
+  ])('uses the generation timeout budget for $provider ($timeoutMs, gif: $gif, channel GIF: $channelGif)', async ({ provider, timeoutMs, gif, channelGif, providerTimeout, expectedMs }) => {
     vi.useFakeTimers()
     try {
       const req = Object.assign(Readable.from([JSON.stringify({
@@ -1621,6 +1772,7 @@ describe('streaming generation heartbeat', () => {
         maxBodyBytes: 1024,
         ...(timeoutMs === undefined ? {} : { timeoutMs }),
         ...(channelGif === true ? { channelSelectsGif: () => true } : {}),
+        ...(providerTimeout === undefined ? {} : { providerTimeoutMs: (input: { provider: string }) => input.provider === 'comfyui' ? providerTimeout : undefined }),
       })
       await generating
       await vi.advanceTimersByTimeAsync(expectedMs - 1)
@@ -1852,6 +2004,35 @@ describe('workbench GIF output and originals', () => {
     expect(off.items?.[0]).not.toHaveProperty('original')
   })
 
+  it('keeps a requested Seedream PNG original when the host attachment normalizes it', async () => {
+    const { ctx } = setup()
+    ctx.attachments.saveImage.mockResolvedValue({ attachmentId: 'att-normalized', mediaType: 'image/jpeg', bytes: 100 })
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-studio-vault-'))
+    dirs.push(dir)
+    const result = await generateFromStudio(ctx, {
+      saveToWorkspace: false,
+      seedreamBaseURL: 'https://ark.example/v1', seedreamModel: 'doubao-seedream-5-0-pro-260628', seedreamOutputFormat: 'png', vaultDir: dir,
+    }, { mode: 'generate', provider: 'seedream', model: 'doubao-seedream-5-0-pro-260628', prompt: 'lossless', ratio: '1:1', quality: '2K' }, signal)
+    expect(result.original).toMatchObject({ bytes: 8, mediaType: 'image/png' })
+    expect(result.items?.[0]?.original).toEqual(result.original)
+  })
+
+  it('logs a Seedream transparent-background fallback in the workbench without adding UI copy', async () => {
+    const { ctx, fetch } = setup()
+    fetch.mockReset()
+      .mockResolvedValueOnce(new Response('transparent background requires a PNG input with transparent pixels', { status: 400 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: [{ b64_json: TINY_PNG }] }), { headers: { 'content-type': 'application/json' } }))
+    await generateFromStudio(ctx, {
+      saveToWorkspace: false,
+      seedreamBaseURL: 'https://ark.example/v1', seedreamModel: 'doubao-seedream-5-0-pro-260628', seedreamBackground: 'transparent',
+    }, {
+      mode: 'edit', provider: 'seedream', model: 'doubao-seedream-5-0-pro-260628', prompt: 'cut it out', ratio: '1:1', quality: '2K',
+      reference: { mediaType: 'image/png', data: TINY_PNG },
+    }, signal)
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(ctx.logger.warn).toHaveBeenCalledWith('dsh-image-gen: Seedream rejected the transparent background for these reference images; retrying with an opaque background')
+  })
+
   it('takes exactly one reference for a GIF edit and leaves still edits their five', () => {
     const ref = { mediaType: 'image/png' as const, data: TINY_PNG }
     const edit = { ...request, mode: 'edit' as const }
@@ -1906,5 +2087,325 @@ describe('workbench GIF output and originals', () => {
     dirs.push(dir)
     const result = await generateFromStudio(ctx, { ...relay, vaultDir: dir }, { ...request, mode: 'edit', output: { format: 'gif' }, references: [{ mediaType: 'image/png', data: TINY_PNG }] }, signal)
     expect(result.original).toEqual({ key: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.byteLength, mediaType: 'image/gif' })
+  })
+})
+
+describe('isSettingsActionableError', () => {
+  it('flags missing key, login, base URL, workflow, and unconfigured errors', () => {
+    expect(isSettingsActionableError('xAI Grok 尚未配置 API Key，请先在「图像生成」插件设置中配置')).toBe(true)
+    expect(isSettingsActionableError('generate_image requires the Google Gemini API key; configure it in the Image Generation plugin settings.')).toBe(true)
+    expect(isSettingsActionableError('Grok 订阅 未登录：请先在「图像生成」插件设置的订阅区完成登录')).toBe(true)
+    expect(isSettingsActionableError('OpenAI 兼容 provider requires a base URL; set it in the Image Generation plugin settings.')).toBe(true)
+    expect(isSettingsActionableError('ComfyUI image generation requires an imported workflow; import one in the Image Generation plugin settings.')).toBe(true)
+    expect(isSettingsActionableError('This provider is not configured. Add its API key in Settings first.')).toBe(true)
+  })
+
+  it('ignores non-settings errors', () => {
+    expect(isSettingsActionableError('请输入提示词')).toBe(false)
+    expect(isSettingsActionableError('请求失败（HTTP 500）')).toBe(false)
+    expect(isSettingsActionableError('生成失败')).toBe(false)
+  })
+})
+
+describe('ComfyUI in the workbench', () => {
+  const SIZED = JSON.stringify({
+    3: { class_type: 'KSampler', inputs: { seed: '{{seed}}' } },
+    5: { class_type: 'EmptyLatentImage', inputs: { width: '{{width}}', height: '{{height}}' } },
+    6: { class_type: 'CLIPTextEncode', inputs: { text: '{{prompt}}' } },
+  })
+  const FIXED = JSON.stringify({ 6: { class_type: 'CLIPTextEncode', inputs: { text: '{{prompt}}', seed: '{{seed}}' } } })
+  const TWO_IMAGES = JSON.stringify({
+    1: { class_type: 'LoadImage', inputs: { image: '{{image}}' } },
+    2: { class_type: 'LoadImage', inputs: { image: '{{image}}' } },
+    6: { class_type: 'CLIPTextEncode', inputs: { text: '{{prompt}}' } },
+  })
+  const SEEDLESS = JSON.stringify({ 6: { class_type: 'CLIPTextEncode', inputs: { text: '{{prompt}}' } } })
+  const comfyConfig = {
+    comfyuiBaseURL: 'http://127.0.0.1:8188',
+    comfyuiWorkflows: [
+      { name: 'flux', json: SIZED },
+      { name: 'fixed', json: FIXED },
+      { name: 'restyle', json: TWO_IMAGES },
+      { name: 'broken', json: '{not json' },
+    ],
+  }
+  const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
+  const ref = { attachment: { attachmentId: 'sha256:ref', mediaType: 'image/png' as const, bytes: 8, width: 32, height: 32 } }
+
+  /** A routed stand-in for a ComfyUI server; `reachable: false` fails every request like a stopped server. */
+  function fakeComfyUI(options: { reachable?: boolean } = {}) {
+    const prompts: Array<Record<string, { inputs: Record<string, unknown> }>> = []
+    const uploads: string[] = []
+    let jobs = 0
+    const fetchMock = vi.fn(async (input: URL | string | Request, init?: RequestInit) => {
+      if (options.reachable === false) throw new TypeError('fetch failed')
+      const url = new URL(String(input instanceof Request ? input.url : input))
+      if (url.pathname === '/system_stats') return new Response('{}', { status: 200 })
+      if (url.pathname === '/upload/image') {
+        const name = `upload-${uploads.length}.png`
+        uploads.push(name)
+        return new Response(JSON.stringify({ name }), { status: 200 })
+      }
+      if (url.pathname === '/prompt') {
+        prompts.push(JSON.parse(String(init?.body)).prompt)
+        return new Response(JSON.stringify({ prompt_id: `job-${++jobs}` }), { status: 200 })
+      }
+      if (url.pathname.startsWith('/history/')) {
+        const id = decodeURIComponent(url.pathname.slice('/history/'.length))
+        return new Response(JSON.stringify({ [id]: {
+          status: { status_str: 'success', completed: true },
+          outputs: { save: { images: [{ filename: `${id}.png`, subfolder: '', type: 'output' }] } },
+        } }), { status: 200 })
+      }
+      if (url.pathname === '/view') return new Response(PNG, { status: 200, headers: { 'content-type': 'image/png' } })
+      return new Response('not found', { status: 404 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    return { prompts, uploads, fetchMock }
+  }
+
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it('adds a ComfyUI row without waiting for the separate connectivity check', async () => {
+    const { fetchMock } = fakeComfyUI()
+    const config = await describeStudio(studioCtx(), comfyConfig)
+    const comfy = config.providers.find(profile => profile.provider === 'comfyui')!
+    expect(config.providers.at(-1)).toBe(comfy)
+    expect(comfy).toMatchObject({ label: 'ComfyUI', model: 'flux', configured: false, supportsEditing: true, defaultQuality: 'workflow' })
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(await comfyUIStudioOnline(comfyConfig)).toBe(true)
+    expect(comfy.workflows).toEqual([
+      { name: 'flux', images: 0, size: true, seed: true },
+      { name: 'fixed', images: 0, size: false, seed: true },
+      { name: 'restyle', images: 2, size: false, seed: false },
+    ])
+    expect(studioModelOptionsForMode(comfy, 'generate').map(option => option.value)).toEqual(['flux', 'fixed'])
+    expect(studioModelOptionsForMode(comfy, 'edit').map(option => option.value)).toEqual(['restyle'])
+    expect(studioModelForMode(comfy, 'edit')).toBe('restyle')
+    expect(comfy.ratioOptions.map(option => option.value)).toContain('16:9')
+    expect(studioWatermarkCapability(comfy, 'generate').status).toBe('unavailable')
+  })
+
+  it('shows an unreachable ComfyUI as not connected without touching the other rows', async () => {
+    fakeComfyUI({ reachable: false })
+    const config = await describeStudio(studioCtx(), comfyConfig)
+    expect(await comfyUIStudioOnline(comfyConfig)).toBe(false)
+    expect(config.providers.find(profile => profile.provider === 'comfyui')).toMatchObject({ configured: false })
+    expect(config.providers.filter(profile => profile.provider !== 'comfyui').map(profile => profile.provider))
+      .toEqual([...CLOUD_IMAGE_PROVIDERS, ...SUBSCRIPTION_PROVIDERS])
+  })
+
+  it('has no ComfyUI row without an imported workflow, and skips the probe when asked to', async () => {
+    const { fetchMock } = fakeComfyUI()
+    expect((await describeStudio(studioCtx(), {})).providers.some(profile => profile.provider === 'comfyui')).toBe(false)
+    expect((await describeStudio(studioCtx(), comfyConfig, undefined, { comfyui: false })).providers.some(profile => profile.provider === 'comfyui')).toBe(false)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('offers workflows up to the five-reference route limit', () => {
+    const workflow = (count: number) => ({
+      name: String(count),
+      json: JSON.stringify({ ...JSON.parse(SEEDLESS), ...Object.fromEntries(Array.from({ length: count }, (_, i) =>
+        [i + 10, { class_type: 'LoadImage', inputs: { image: '{{image}}' } }])) }),
+    })
+    const profile = comfyUIStudioProfile({ comfyuiWorkflows: [workflow(5), workflow(6)] }, true)!
+    expect(profile.workflows?.map(item => item.name)).toEqual(['5'])
+  })
+
+  it('keeps ComfyUI as the active provider only when its row exists', async () => {
+    fakeComfyUI()
+    expect((await describeStudio(studioCtx(), { ...comfyConfig, provider: 'comfyui' })).activeProvider).toBe('comfyui')
+    expect((await describeStudio(studioCtx(), { provider: 'comfyui' })).activeProvider).toBe('google')
+  })
+
+  it('maps the ratio to {{width}}/{{height}} and returns the seed', async () => {
+    const server = fakeComfyUI()
+    const ctx = studioCtx()
+    const result = await generateFromStudio(ctx, comfyConfig, {
+      mode: 'generate', provider: 'comfyui', model: 'flux', prompt: 'a lighthouse', ratio: '16:9', quality: 'workflow',
+    }, new AbortController().signal)
+    expect(server.prompts).toHaveLength(1)
+    expect(server.prompts[0]![5]!.inputs).toEqual({ width: 1344, height: 768 })
+    expect(server.prompts[0]![6]!.inputs.text).toBe('a lighthouse')
+    expect(result).toMatchObject({ provider: 'comfyui', model: 'flux', output: '16:9, 1344x768', requestedCount: 1, failedCount: 0 })
+    expect(result.seed).toBe(server.prompts[0]![3]!.inputs.seed)
+    expect(result.items?.[0]?.seed).toBe(result.seed)
+    expect(ctx.attachments.saveImage).toHaveBeenCalledWith(expect.objectContaining({ mediaType: 'image/png', name: 'studio-image' }))
+  })
+
+  it('reuses a fixed seed and ignores the ratio for a workflow without size placeholders', async () => {
+    const server = fakeComfyUI()
+    const result = await generateFromStudio(studioCtx(), comfyConfig, {
+      mode: 'generate', provider: 'comfyui', model: 'fixed', prompt: 'a lighthouse', ratio: '9:16', quality: 'workflow', seed: 1234,
+    }, new AbortController().signal)
+    expect(server.prompts[0]![6]!.inputs.seed).toBe(1234)
+    expect(result).toMatchObject({ seed: 1234, output: '工作流默认尺寸' })
+    await expect(generateFromStudio(studioCtx(), comfyConfig, {
+      mode: 'generate', provider: 'comfyui', model: 'fixed', prompt: 'x', ratio: '1:1', quality: 'workflow', seed: 1, count: 2,
+    }, new AbortController().signal)).rejects.toThrow('固定种子')
+  })
+
+  it('reports no seed and refuses a fixed seed for a workflow without {{seed}}', async () => {
+    const server = fakeComfyUI()
+    const config = { ...comfyConfig, comfyuiWorkflows: [...comfyConfig.comfyuiWorkflows, { name: 'seedless', json: SEEDLESS }] }
+    expect((await describeStudio(studioCtx(), config)).providers.find(profile => profile.provider === 'comfyui')?.workflows?.at(-1))
+      .toEqual({ name: 'seedless', images: 0, size: false, seed: false })
+    const result = await generateFromStudio(studioCtx(), config, {
+      mode: 'generate', provider: 'comfyui', model: 'seedless', prompt: 'a lighthouse', ratio: '1:1', quality: 'workflow',
+    }, new AbortController().signal)
+    expect(result.seed).toBeUndefined()
+    expect(result.items?.[0]?.seed).toBeUndefined()
+    expect('seed' in result).toBe(false)
+    await expect(generateFromStudio(studioCtx(), config, {
+      mode: 'generate', provider: 'comfyui', model: 'seedless', prompt: 'x', ratio: '1:1', quality: 'workflow', seed: 7,
+    }, new AbortController().signal)).rejects.toThrow('没有 {{seed}} 占位符')
+    expect(server.prompts).toHaveLength(1)
+  })
+
+  it('runs a batch one image at a time', async () => {
+    const server = fakeComfyUI()
+    let inFlight = 0
+    let peak = 0
+    const route = server.fetchMock.getMockImplementation()!
+    server.fetchMock.mockImplementation(async (input, init) => {
+      const prompt = new URL(String(input)).pathname === '/prompt'
+      if (prompt) { inFlight++; peak = Math.max(peak, inFlight) }
+      const response = await route(input, init)
+      if (new URL(String(input)).pathname === '/view') inFlight--
+      return response
+    })
+    const result = await generateFromStudio(studioCtx(), comfyConfig, {
+      mode: 'generate', provider: 'comfyui', model: 'flux', prompt: 'x', ratio: '1:1', quality: 'workflow', count: 3,
+    }, new AbortController().signal)
+    expect(result.items).toHaveLength(3)
+    expect(peak).toBe(1)
+  })
+
+  it('edits only with a workflow that has {{image}} inputs, and exactly that many references', async () => {
+    const server = fakeComfyUI()
+    const result = await generateFromStudio(studioCtx(), comfyConfig, {
+      mode: 'edit', provider: 'comfyui', model: 'restyle', prompt: 'restyle', ratio: '1:1', quality: 'workflow', references: [ref, ref],
+    }, new AbortController().signal)
+    expect(server.uploads).toEqual(['upload-0.png', 'upload-1.png'])
+    expect(server.prompts[0]![1]!.inputs.image).toBe('upload-0.png')
+    expect(server.prompts[0]![2]!.inputs.image).toBe('upload-1.png')
+    expect(result.model).toBe('restyle')
+    await expect(generateFromStudio(studioCtx(), comfyConfig, {
+      mode: 'edit', provider: 'comfyui', model: 'restyle', prompt: 'x', ratio: '1:1', quality: 'workflow', references: [ref],
+    }, new AbortController().signal)).rejects.toThrow('需要正好 2 张参考图')
+    await expect(generateFromStudio(studioCtx(), comfyConfig, {
+      mode: 'edit', provider: 'comfyui', model: 'flux', prompt: 'x', ratio: '1:1', quality: 'workflow', references: [ref],
+    }, new AbortController().signal)).rejects.toThrow('不能用于图生图')
+    await expect(generateFromStudio(studioCtx(), comfyConfig, {
+      mode: 'generate', provider: 'comfyui', model: 'restyle', prompt: 'x', ratio: '1:1', quality: 'workflow',
+    }, new AbortController().signal)).rejects.toThrow('请切换到图生图')
+    await expect(generateFromStudio(studioCtx(), comfyConfig, {
+      mode: 'generate', provider: 'comfyui', model: 'gone', prompt: 'x', ratio: '1:1', quality: 'workflow',
+    }, new AbortController().signal)).rejects.toThrow('模型配置已变化')
+  })
+
+  it('reports an unreachable server as not connected', async () => {
+    fakeComfyUI({ reachable: false })
+    await expect(generateFromStudio(studioCtx(), comfyConfig, {
+      mode: 'generate', provider: 'comfyui', model: 'flux', prompt: 'x', ratio: '1:1', quality: 'workflow',
+    }, new AbortController().signal)).rejects.toThrow('ComfyUI 未连接')
+  })
+
+  it('gives the route watchdog the ComfyUI timeout for each image in the batch', () => {
+    expect(comfyUIStudioTimeoutMs({ comfyuiTimeoutMs: 60_000 }, { count: 2 })).toBe(130_000)
+    expect(comfyUIStudioTimeoutMs({}, {})).toBe(310_000)
+  })
+
+  it('compares each ComfyUI workflow as its own target and maps the shared settings', () => {
+    const comfy = comfyUIStudioProfile(comfyConfig, true)!
+    const google = studioProfile({}, 'google', true)
+    const rows = expandComparisonProfiles([google, comfy], 'generate')
+    expect(rows.map(comparisonTargetKey)).toEqual(['google', 'comfyui:flux', 'comfyui:fixed'])
+    expect(expandComparisonProfiles([comfy], 'edit').map(comparisonTargetKey)).toEqual(['comfyui:restyle'])
+    const targets = buildComparisonTargets(rows, ['google', 'comfyui:flux', 'comfyui:fixed'], '16:9', '2K', { resolution: '2K', generationQuality: PROVIDER_DEFAULT_QUALITY })
+    expect(targets.map(target => [comparisonTargetKey(target.profile), target.ratio, target.quality, target.adjusted])).toEqual([
+      ['google', '16:9', '2K', false],
+      ['comfyui:flux', '16:9', 'workflow', false],
+      ['comfyui:fixed', '16:9', 'workflow', true],
+    ])
+    expect(comparisonOptionUnion(rows, 'qualityOptions').map(option => option.value)).not.toContain('workflow')
+    expect(comparisonReferenceLimit(expandComparisonProfiles([comfy], 'edit'))).toBe(2)
+    expect(initialComparisonProviders([comfy, google], 'comfyui')).toEqual(['comfyui:flux', 'google'])
+    expect(initialComparisonProviders(rows, 'comfyui', undefined, 'generate', 'fixed')).toEqual(['comfyui:fixed', 'google'])
+  })
+
+  it('keeps the current workflow and skips targets that cannot share its references', () => {
+    const comfy = comfyUIStudioProfile(comfyConfig, true)!
+    const rows = expandComparisonProfiles([{ ...comfy, workflows: [
+      { name: 'single', size: false, images: 1 },
+      { name: 'pair', size: false, images: 2 },
+      { name: 'single-alt', size: false, images: 1 },
+      { name: 'four', size: false, images: 4 },
+    ] }], 'edit')
+    const dashscope = studioProfile({}, 'dashscope', true)
+    expect(comparisonReferencesCompatible([rows[3]!, dashscope])).toBe(false)
+    expect(comparisonReferencesCompatible([rows[0]!, rows[1]!])).toBe(false)
+    expect(initialComparisonProviders(rows, 'comfyui', undefined, 'edit', 'single-alt'))
+      .toEqual(['comfyui:single-alt', 'comfyui:single'])
+    const editOnly = { ...studioProfile({}, 'google', true), configured: false, configuredForEdit: true }
+    expect(initialComparisonProviders([...rows, editOnly], 'comfyui', undefined, 'edit', 'pair'))
+      .toEqual(['comfyui:pair', 'google'])
+  })
+
+  it('runs ComfyUI comparison jobs one at a time while cloud jobs start together', async () => {
+    const started: string[] = []
+    const releases = new Map<string, () => void>()
+    const job = (key: string) => new Promise<string>(resolve => {
+      started.push(key)
+      releases.set(key, () => resolve(key))
+    })
+    const targets = [
+      { key: 'comfyui:a', profile: { provider: 'comfyui' as const } },
+      { key: 'google', profile: { provider: 'google' as const } },
+      { key: 'comfyui:b', profile: { provider: 'comfyui' as const } },
+      { key: 'openai', profile: { provider: 'openai' as const } },
+    ]
+    const settled = runComparisonJobs(targets, target => job(target.key))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    // The second ComfyUI job waits for the first; both cloud jobs are already running.
+    expect([...started].sort()).toEqual(['comfyui:a', 'google', 'openai'])
+    releases.get('comfyui:a')!()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(started.at(-1)).toBe('comfyui:b')
+    for (const key of ['google', 'openai', 'comfyui:b']) releases.get(key)!()
+    expect((await settled).map(result => result.status)).toEqual(['fulfilled', 'fulfilled', 'fulfilled', 'fulfilled'])
+  })
+
+  it('keeps a failed ComfyUI comparison job from blocking the next one', async () => {
+    const order: string[] = []
+    const settled = await runComparisonJobs([
+      { profile: { provider: 'comfyui' as const }, key: 'a' },
+      { profile: { provider: 'comfyui' as const }, key: 'b' },
+    ], async target => {
+      order.push(target.key)
+      if (target.key === 'a') throw new Error('ComfyUI 未连接')
+      return target.key
+    })
+    expect(order).toEqual(['a', 'b'])
+    expect(settled.map(result => result.status)).toEqual(['rejected', 'fulfilled'])
+  })
+
+  it('leaves ComfyUI results out of the prompt-only conversation rerun', () => {
+    expect(canRegenerateProvider('comfyui')).toBe(false)
+  })
+
+  it('picks mode-aware ComfyUI status messages across all supported Studio locales', () => {
+    expect(comfyUIStatusKey(true, undefined, 'generate')).toBe('comfyuiChecking')
+    expect(comfyUIStatusKey(true, true, 'edit')).toBe('comfyuiChecking')
+    expect(comfyUIStatusKey(false, false, 'generate')).toBe('comfyuiNotConnected')
+    expect(comfyUIStatusKey(false, undefined, 'edit')).toBe('comfyuiNotConnected')
+    expect(comfyUIStatusKey(false, true, 'generate')).toBe('comfyuiNoGenerateWorkflow')
+    expect(comfyUIStatusKey(false, true, 'edit')).toBe('comfyuiNoEditWorkflow')
+
+    for (const lang of ['zh', 'en', 'fr', 'ru'] as const) {
+      const msg = studioT(lang)('comfyuiNoEditWorkflow')
+      expect(msg.length).toBeGreaterThan(0)
+      expect(msg).not.toBe(studioT(lang)('comfyuiNoGenerateWorkflow'))
+    }
   })
 })

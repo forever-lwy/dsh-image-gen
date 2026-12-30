@@ -1,10 +1,11 @@
 import { type DragEvent, type ReactNode } from 'react';
 import { type GifInfo } from '../gif-info.js';
 import { type GifT } from './gif-i18n.js';
+import type { UiLanguage } from './locale-language.js';
 import { type GifDownloadKind } from './gif-menus.js';
 import { type GifPlayer } from './gif-player.js';
 export interface GifCardInput {
-    lang: 'zh' | 'en';
+    lang: UiLanguage;
     /** The vault copy of the version on display, when the host normalized its attachment. */
     original: {
         key: string;
@@ -60,12 +61,8 @@ export interface GifLightboxProps {
     footer?: ReactNode;
     /** Extra class on the picture's frame, e.g. while it is being edited. */
     wrapClassName?: string | undefined;
-    sheetSize?: {
-        width: number;
-        height: number;
-    } | undefined;
     /** Frames the strip marks, e.g. the ones with notes. */
     frameMarks?: ReadonlySet<number>;
 }
-/** The animation, frame controls and file actions inside the shared image viewer. */
-export declare function GifLightbox({ gif, player, alt, poster, onDragStart, stageOverlay, barTrailing, footer, wrapClassName, sheetSize, frameMarks }: GifLightboxProps): import("react").JSX.Element;
+/** The GIF lightbox: the stage, the player bar, and copy, download and close at the top right. */
+export declare function GifLightbox({ gif, player, alt, poster, onClose, onDragStart, stageOverlay, barTrailing, footer, wrapClassName, frameMarks }: GifLightboxProps): import("react").JSX.Element;

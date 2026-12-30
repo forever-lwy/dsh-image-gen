@@ -75,7 +75,8 @@ const client: UserConfig = {
 const CANVAS_SHARED: Record<string, string> = {
   [resolve('lib/types/client/image-cache.js')]: 'imageCache',
   [resolve('lib/types/client/tl/tl-canvas-bridge.js')]: 'bridge',
-  [resolve('lib/types/client/tl/studio-tl-registry.js')]: 'registry',
+  [resolve('lib/types/client/gallery-store.js')]: 'galleryStore',
+  [resolve('lib/types/client/video-studio-state.js')]: 'videoState',
 }
 const SHARED_PREFIX = '\0canvas-host:'
 

@@ -1,4 +1,5 @@
 import type { LocaleService } from './gallery-view.js';
+import { type UiLanguage } from './locale-language.js';
 /** One open right-sidebar tab as published by DSH's `sidebarRight` inventory. */
 export interface SidebarRightTab {
     sessionId?: string;
@@ -45,17 +46,7 @@ export interface ShortcutVisibilityScope {
 }
 /** Shown together with the provider pill: only while its toggle is on. */
 export declare function shortcutVisible(scope: ShortcutVisibilityScope | undefined): boolean;
-declare const SHORTCUT_TEXT: {
-    readonly zh: {
-        readonly open: "打开图像工作台";
-        readonly close: "关闭图像工作台";
-    };
-    readonly en: {
-        readonly open: "Open Image Studio";
-        readonly close: "Close Image Studio";
-    };
-};
-export type ShortcutLang = keyof typeof SHORTCUT_TEXT;
+export type ShortcutLang = UiLanguage;
 export declare function shortcutLang(locale: LocaleService | undefined): ShortcutLang;
 /** Tooltip and accessible name: the action the next click performs. */
 export declare function shortcutTitle(lang: ShortcutLang, open: boolean): string;
@@ -77,4 +68,3 @@ export declare function openStudioTab(props: StudioShortcutProps): string | unde
 /** Opens the studio, or closes it when this session already shows it. */
 export declare function toggleStudio(props: StudioShortcutProps): 'opened' | 'closed';
 export declare function StudioShortcutButton(props: StudioShortcutProps): import("react").JSX.Element | null;
-export {};

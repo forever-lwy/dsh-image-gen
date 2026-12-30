@@ -14,6 +14,7 @@
  * - Login/logout changes nothing except one vendor's own blob.
  */
 import type { ImageMediaType } from '@deepseek-ai/dsh-attachment';
+import type { GifRequestFields } from './openai-output.js';
 import { SubscriptionManager } from './subscription/manager.js';
 import { type SubscriptionProvider } from './shared.js';
 export { SubscriptionManager, vendorOf } from './subscription/manager.js';
@@ -44,6 +45,7 @@ export declare function generateSubscriptionImage(options: {
         data: Uint8Array;
         mediaType: ImageMediaType;
     }>;
+    editGif?: GifRequestFields;
     maxBytes: number;
     signal: AbortSignal;
 }): Promise<{

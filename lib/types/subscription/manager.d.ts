@@ -17,6 +17,7 @@
  */
 import { type CredentialRef } from '@deepseek-ai/dsh-credentials';
 import type { Context } from '@deepseek-ai/cordis';
+import type { GifRequestFields } from '../openai-output.js';
 import { type SubscriptionBlob } from './blob.js';
 import { type SubscriptionProvider } from '../shared.js';
 /** Vendor ids used by the credential refs and the wire calls. */
@@ -124,6 +125,7 @@ export declare class SubscriptionManager {
         size?: string;
         quality?: string;
         referenceImages?: ReadonlyArray<SubscriptionReferenceImage>;
+        editGif?: GifRequestFields;
         signal?: AbortSignal;
     }): Promise<Array<{
         b64_json: string;

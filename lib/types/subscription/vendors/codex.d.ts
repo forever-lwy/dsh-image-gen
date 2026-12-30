@@ -14,9 +14,8 @@ export declare const CODEX_TOKEN = "https://auth.openai.com/oauth/token";
 export declare const CODEX_IMAGE_URL = "https://chatgpt.com/backend-api/codex/images/generations";
 /** Where the ChatGPT subscription image edit request goes. */
 export declare const CODEX_IMAGE_EDIT_URL = "https://chatgpt.com/backend-api/codex/images/edits";
-/** The model served by this endpoint: Images 2.6 (2026-11-04), probed live
- * for stills on 2026-11-08 (2.5-flare before). The route rejects
- * `output_format: gif` (HTTP 400), so GIF stays off this channel. */
+/** The edits endpoint accepts GIF output on eligible subscriptions (#238).
+ * Keep generations on their existing still-image contract. */
 export declare const CODEX_IMAGE_MODEL = "gpt-image-2.6-flare";
 /** Public client id of the Codex CLI; vendor-fixed redirect on port 1455. */
 export declare const CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";

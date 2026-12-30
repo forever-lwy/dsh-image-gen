@@ -11,19 +11,27 @@ export interface RunningToolCall {
 export interface ToolResultNode {
     kind?: string;
     callId?: string;
+    isError?: boolean;
+    error?: {
+        reason?: string;
+    };
     resultView?: {
         card?: string;
         content?: Array<{
             type: string;
+            text?: string;
             attachment?: ImageAttachmentRef;
         }>;
     } | null;
     content?: Array<{
         type: string;
+        text?: string;
         attachment?: ImageAttachmentRef;
     }>;
 }
 export type ToolCallBlock = RunningToolCall | ToolResultNode;
+/** Return the terminal error text carried by a settled tool result, if any. */
+export declare function toolResultError(block: ToolCallBlock): string | undefined;
 /**
  * Extract the verified durable image attachment from a completed tool result block.
  * Supports legacy rc.2 `resultView.content` and modern DSH `block.content`.

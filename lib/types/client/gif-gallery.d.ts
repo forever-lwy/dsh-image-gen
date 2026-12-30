@@ -1,5 +1,6 @@
 import type { GalleryItem } from './gallery-store.js';
 import { type GifT } from './gif-i18n.js';
+import type { UiLanguage } from './locale-language.js';
 import { type GifPlayer } from './gif-player.js';
 /** Where a gallery item's animation is served, when it has one: its vault original, or a GIF attachment. */
 export declare function galleryGifUrl(item: GalleryItem): string | undefined;
@@ -10,7 +11,7 @@ export declare function galleryGifUrl(item: GalleryItem): string | undefined;
  */
 export declare function GalleryGifTile({ item, lang, hovered }: {
     item: GalleryItem;
-    lang: 'zh' | 'en';
+    lang: UiLanguage;
     hovered: boolean;
 }): import("react").JSX.Element | null;
 export interface GalleryGifPreview {
@@ -23,8 +24,8 @@ export interface GalleryGifPreview {
  * are at hand. An original that is gone falls back to the still attachment,
  * which the gallery's own image shows.
  */
-export declare function useGalleryGifPreview(item: GalleryItem | null, lang: 'zh' | 'en'): GalleryGifPreview | undefined;
-/** The animation shares the still preview's zoomable frame. */
+export declare function useGalleryGifPreview(item: GalleryItem | null, lang: UiLanguage): GalleryGifPreview | undefined;
+/** The preview's animation, in place of the gallery image; sized to leave room for the player bar. */
 export declare function GalleryGifStage({ preview, poster }: {
     preview: GalleryGifPreview;
     poster: string | undefined;

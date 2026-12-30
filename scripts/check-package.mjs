@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
-assert.equal(manifest.peerDependencies['@deepseek-ai/schemastery'], '>=3.18.4 <4')
+assert.equal(manifest.peerDependencies['@deepseek-ai/schemastery'], '>=3.21.0')
 assert.ok(existsSync(join(root, 'lib', 'index.js')), 'Run the build before test:package')
 assert.ok(existsSync(join(root, 'lib', 'client.js')), 'Run the build before test:package')
 const npm = [
@@ -32,13 +32,17 @@ try {
   await writeFile(join(home, 'package.json'), JSON.stringify({
     name: 'image-gen-package-verification', private: true, type: 'module', dependencies: {
       [manifest.name]: `file:${tarball.replaceAll('\\', '/')}`,
-      '@deepseek-ai/dsh': '0.2.2-rc.5',
-      '@deepseek-ai/cordis': '4.1.0',
-      '@deepseek-ai/cordis-plugin-group': '1.1.0',
-      '@deepseek-ai/schemastery': '3.19.0',
-      '@deepseek-ai/dsh-app-boot': '0.2.2-rc.5',
-      '@deepseek-ai/dsh-config-editor': '0.2.2-rc.5',
-      '@deepseek-ai/dsh-settings': '0.2.2-rc.5',
+      '@deepseek-ai/dsh': '0.4.0-rc.2',
+      '@deepseek-ai/cordis': '4.3.0',
+      '@deepseek-ai/cordis-plugin-group': '1.3.0',
+      '@deepseek-ai/cordis-plugin-loader': '1.3.0',
+      '@deepseek-ai/cordis-plugin-include': '1.3.0',
+      '@deepseek-ai/dsh-launch-environment': '0.4.0-rc.2',
+      '@deepseek-ai/dsh-home-paths': '0.4.0-rc.2',
+      '@deepseek-ai/schemastery': '3.21.0',
+      '@deepseek-ai/dsh-app-boot': '0.4.0-rc.2',
+      '@deepseek-ai/dsh-config-editor': '0.4.0-rc.2',
+      '@deepseek-ai/dsh-settings': '0.4.0-rc.2',
       'schemastery-legacy': 'npm:@deepseek-ai/schemastery@3.18.2',
       react: '18.3.1',
       // The packed client requires react-dom from the host module table. DSH
@@ -48,14 +52,14 @@ try {
       'react-test-renderer': '18.3.1',
     },
   }, null, 2))
-  console.log('Installing the tarball with published DSH 0.2.2-rc.5 services...')
+  console.log('Installing the tarball with published DSH 0.4.0-rc.2 services...')
   await copyFile(join(root, 'pnpm-workspace.yaml'), join(home, 'pnpm-workspace.yaml'))
   execFileSync(process.execPath, [npm, 'exec', '--yes', '--package', 'pnpm@11.28.5', '--', 'pnpm', 'install', '--ignore-scripts', '--config.node-linker=hoisted', '--config.auto-install-peers=false'], {
     cwd: home, stdio: 'inherit', timeout: 180_000,
   })
   assert.ok(!realpathSync(join(home, 'node_modules', manifest.name)).startsWith(root), 'The installed plugin must not link to the source checkout')
   await copyFile(join(root, 'scripts', 'fixtures', 'package-settings.mjs'), join(home, 'verify.mjs'))
-  for (const version of ['3.19.0', '3.18.2']) {
+  for (const version of ['3.21.0', '3.18.2']) {
     execFileSync(process.execPath, [join(home, 'verify.mjs'), version], { cwd: home, stdio: 'inherit', timeout: 60_000 })
   }
 } finally {

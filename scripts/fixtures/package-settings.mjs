@@ -16,7 +16,7 @@ const legacy = version === '3.18.2'
 const pluginURL = import.meta.resolve('@forever-lwy/dsh-image-gen')
 if (legacy) {
   // Simulate a profile resolving an older schemastery copy. The actual
-  // published 3.18.2 is loaded only by the installed plugin; the host stays 0.2.
+  // published 3.18.2 is loaded only by the installed plugin; the host stays 0.4.
   registerHooks({ resolve(specifier, context, nextResolve) {
     if (specifier === '@deepseek-ai/schemastery' && context.parentURL === pluginURL) {
       return nextResolve('schemastery-legacy', context)
@@ -33,12 +33,12 @@ await writeFile(join(bundle, 'package.json'), JSON.stringify({ name: 'test-setti
 await writeFile(join(bundle, 'cordis.patch.yml'), JSON.stringify([{ insert: [
   { id: 'config-editor', name: 'cordis:editor' },
   { id: 'settings', name: 'cordis:settings' },
-  { id: 'image-gen', name: 'cordis:image', config: { provider: 'google', saveToWorkspace: false } },
+  { id: 'image-gen', name: 'cordis:image', config: { provider: 'google', openaiCompatBaseURL: 'https://saved.example/v1', saveToWorkspace: false } },
 ] }]))
 await writeFile(join(profileDir, 'cordis.yml'), '[]\n')
 const profile = {
   name: 'test', startedBundles: ['test-settings-bundle'], dir: profileDir,
-  patchPath: join(profileDir, 'cordis.patch.yml'), installAnchor: join(home, 'package.json'),
+  patchPath: join(profileDir, 'cordis.patch.yml'), overlayPaths: [], installAnchor: join(home, 'package.json'),
   cwd: home, home, overlays: [], telemetryDisabledEnv: undefined,
 }
 let routes
@@ -129,11 +129,22 @@ async function card(ctx, provider = 'openai-compat') {
   // The card renders open on the plugin's own page now, so only the provider
   // row still needs a click to expand.
   const rows = () => renderer.root.findAll(node => node.type === 'div' && node.props.className?.startsWith('dsh-ig-provider-row'))
-  const providerLabels = { 'openai-compat': 'OpenAI 兼容', google: 'Google Gemini' }
+  const providerLabels = { 'openai-compat': 'OpenAI Compatible', google: 'Google Gemini' }
   const row = () => rows().find(node => text(node.findByProps({ className: 'dsh-ig-provider-name' })) === providerLabels[provider])
+  // Only the relay has a credential in this profile. Use the real filter to
+  // reach an unconfigured Google row without changing the credential fixture.
+  if (provider === 'google') {
+    assert.equal(row(), undefined, 'Configured should hide Google without a key')
+    const all = renderer.root.findByProps({ className: 'dsh-ig-channel-filter' })
+      .findAllByType('button').find(node => /^All \d+$/.test(text(node)))
+    assert.ok(all, 'The image channel filter must offer All')
+    await act(async () => { all.props.onClick() })
+  }
   const targetRow = row()
   assert.ok(targetRow, `Missing ${provider}; rendered rows: ${JSON.stringify(rows().map(node => text(node.findByProps({ className: 'dsh-ig-provider-name' }))))}`)
   await act(async () => { targetRow.findByProps({ className: 'dsh-ig-provider-head' }).props.onClick() })
+  const advanced = () => row().findByProps({ 'data-provider-advanced-disclosure': '' })
+  await act(async () => { advanced().props.onClick() })
   const input = type => row().findAllByType('input').find(element => element.props.type === type)
   const field = label => row().findAllByType('label').find(element => text(element).trimStart().startsWith(label)).findByType('input')
   const save = async () => { await act(async () => { row().findByType('form').props.onSubmit({ preventDefault() {} }) }) }
@@ -145,13 +156,19 @@ async function card(ctx, provider = 'openai-compat') {
   const proxyUrl = provider => proxyRow(provider).findByType('input')
   const changeProxyMode = async (provider, value) => { await act(async () => { proxyMode(provider).props.onChange({ target: { value } }) }) }
   const changeProxyUrl = async (provider, value) => { await act(async () => { proxyUrl(provider).props.onChange({ target: { value } }) }) }
-  const proxyDisclosure = () => renderer.root.findByProps({ 'data-proxy-disclosure': '' })
+  const proxyDisclosure = () => renderer.root.findByProps({ 'data-advanced-disclosure': '' })
   const toggleProxy = async () => { await act(async () => { proxyDisclosure().props.onClick() }) }
   const proxyFilter = filter => renderer.root.findByProps({ 'data-proxy-filter': filter })
   const selectProxyFilter = async filter => { await act(async () => { proxyFilter(filter).props.onChange() }) }
   const proxyProviders = () => renderer.root.findAll(node => node.type === 'form' && node.props['data-provider-proxy'] !== undefined).map(node => node.props['data-provider-proxy'])
   const saveProxy = async provider => { await act(async () => { proxyRow(provider).props.onSubmit({ preventDefault() {} }) }) }
-  return { render: () => renderer.toJSON(), row, input, field, save, type, close, writes: () => writes, proxyMode, proxyUrl, changeProxyMode, changeProxyUrl, saveProxy, proxySaved, proxyDisclosure, toggleProxy, proxyFilter, selectProxyFilter, proxyProviders }
+  const showVideo = async () => {
+    await act(async () => { renderer.root.findAllByProps({ role: 'tab' }).find(node => text(node) === 'Video generation').props.onClick() })
+    const all = renderer.root.findByProps({ className: 'dsh-ig-channel-filter' }).findAllByType('button').find(node => /^All \d+$/.test(text(node)))
+    await act(async () => { all.props.onClick() })
+    return group => renderer.root.findByProps({ 'data-channel-group': group }).findAllByProps({ className: 'dsh-ig-provider-row' })
+  }
+  return { render: () => renderer.toJSON(), row, input, field, save, type, close, showVideo, writes: () => writes, proxyMode, proxyUrl, changeProxyMode, changeProxyUrl, saveProxy, proxySaved, proxyDisclosure, toggleProxy, proxyFilter, selectProxyFilter, proxyProviders }
 }
 
 let ctx
@@ -215,6 +232,28 @@ try {
     assert.equal(refreshed.input('url').props.value, 'https://saved.example/v1')
     assert.equal(refreshed.field('Default model').props.value, 'test-image-model')
     assert.equal(refreshed.field('Editing model').props.value, 'Qwen/Qwen-Image-Edit-2509')
+    const videoRows = await refreshed.showVideo()
+    const relay = () => videoRows('compat')[1]
+    const local = () => videoRows('local')[0]
+    await act(async () => { videoRows('compat')[0].findByProps({ 'aria-label': 'Add OpenAI-compatible channel' }).props.onClick() })
+    const videoField = label => relay().findAllByType('label').find(node => text(node).startsWith(label)).findByType('input')
+    await act(async () => {
+      videoField('Channel name').props.onChange({ target: { value: 'Video relay' } })
+      relay().findByProps({ type: 'url' }).props.onChange({ target: { value: 'https://video.example/v1' } })
+      videoField('Video model').props.onChange({ target: { value: 'test-video' } })
+    })
+    await act(async () => { relay().findByType('form').props.onSubmit({ preventDefault() {} }) })
+    await waitFor(() => text(relay()).includes('Saved'))
+    await act(async () => { local().findByProps({ className: 'dsh-ig-provider-head' }).props.onClick() })
+    const json = '{"1":{"class_type":"CLIPTextEncode","inputs":{"text":"{{prompt}}"}},"2":{"class_type":"SaveVideo","inputs":{}}}'
+    await act(async () => {
+      local().findByProps({ type: 'file' }).props.onChange({ target: { files: [{ name: 'clip.json', size: json.length, text: async () => json }] } })
+    })
+    const workflowSelect = local().findByType('select')
+    const selected = workflowSelect.findAllByType('option').find(option => option.props.value === workflowSelect.props.value)
+    assert.equal(text(selected), 'clip.json')
+    await act(async () => { local().findByType('form').props.onSubmit({ preventDefault() {} }) })
+    await waitFor(() => text(local()).includes('Saved'))
     await refreshed.close()
     const google = await card(ctx, 'google')
     await act(async () => { google.row().findByType('select').props.onChange({ target: { value: 'native' } }) })
@@ -239,12 +278,24 @@ try {
     assert.equal(restarted.field('Editing model').props.value, 'Qwen/Qwen-Image-Edit-2509')
     assert.equal(ctx.settings.describe().find(row => row.ns === 'image-gen').value.openaiCompatEditFormat, 'siliconflowJson')
     console.log('PASS: separate editing model and SiliconFlow format persist through installed UI, real DSH settings, a fresh form, and host restart')
+    const persistedRows = await restarted.showVideo()
+    const persistedRelay = persistedRows('compat')[1]
+    assert.ok(text(persistedRelay).includes('Video relay'))
+    await act(async () => { persistedRelay.findByProps({ className: 'dsh-ig-provider-head' }).props.onClick() })
+    assert.equal(persistedRelay.findByProps({ type: 'url' }).props.value, 'https://video.example/v1')
+    const settings = ctx.settings.describe().find(row => row.ns === 'image-gen').value
+    assert.ok(Object.values(settings.videoChannels).some(entry => entry.model === 'test-video'))
+    assert.equal(settings.videoChannels.comfyui.model, 'clip.json')
+    assert.equal(settings.videoChannels.comfyui.workflows[0].json, json)
+    assert.equal(settings.comfyuiWorkflows?.length ?? 0, 0)
+    assert.equal(settings.openaiCompatChannels?.length ?? 0, 0)
+    console.log('PASS: independent video relay and ComfyUI workflow persist across host restart')
     await restarted.close()
     const nativeRestarted = await card(ctx, 'google')
     assert.equal(nativeRestarted.row().findByType('select').props.value, 'native')
     assert.equal(nativeRestarted.input('url').props.value, 'https://native.example/v1beta')
     console.log('PASS: native Google protocol persists through the installed card, real DSH settings, and host restart')
-    console.log('PASS: installed browser save handler + DSH 0.2 profile/editor persists settings across fresh form and host restart')
+    console.log('PASS: installed browser save handler + DSH 0.4 profile/editor persists settings across fresh form and host restart')
   }
 } finally {
   for (const renderer of renderers) await act(async () => { renderer.unmount() })

@@ -17,15 +17,21 @@ export declare function probeTarget(provider: ImageProvider, config: Config, api
 /** Structured probe outcome the settings card maps onto localized text. */
 export type ProbeResult = {
     ok: true;
+    reachableOnly?: boolean;
 } | {
     ok: false;
-    reason: 'missing-key' | 'unauthorized' | 'error';
+    reason: 'missing-key' | 'unauthorized' | 'invalid-response' | 'error';
     message?: string;
 };
-/** Model-pull outcome: a filtered list of image-capable model ids on success. */
+/**
+ * Model-pull outcome: recognized image-capable model ids on success. A relay
+ * also lists the remaining ids in `otherModels` so the user can pick one that
+ * the keyword classifier does not recognize.
+ */
 export type ModelsResult = {
     ok: true;
     models: string[];
+    otherModels?: string[];
 } | {
     ok: false;
     reason: 'missing-key' | 'unauthorized' | 'error';
@@ -70,6 +76,7 @@ export declare function probeComfyUIConnection(config: Config, signal?: AbortSig
 export declare function probeSubscriptionConnection(provider: 'chatgpt-sub' | 'grok-sub' | 'google-sub', manager: SubscriptionManager): Promise<ProbeResult>;
 /** Dependencies the test route needs from the plugin entry. */
 export interface TestRouteDeps {
+    resolveVideoKey(keyRef: string): Promise<string | undefined>;
     /** The credential each cloud provider or named relay channel probes with, when one is stored. */
     resolveKey(provider: CloudImageProvider, channel?: string): Promise<string | undefined>;
     /** The currently authoritative config, including unsaved defaults. */

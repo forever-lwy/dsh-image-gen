@@ -1,18 +1,20 @@
-/** User-facing configuration for supported image providers. */
+import type { VideoSettings } from './video-config.js';
 import z from '@deepseek-ai/schemastery';
 import type { ProviderProxySettings } from './proxy-settings.js';
 import type { CompatEditFormat } from './openai-compatible.js';
+import { type CustomImageProtocol } from './custom-image-protocol.js';
 import { ARK_BACKGROUND_MODES, ARK_OUTPUT_FORMATS, DEFAULT_CLOUD_TIMEOUT_MS, DEFAULT_DASHSCOPE_ENDPOINT, DEFAULT_DASHSCOPE_MODEL, DEFAULT_COMFYUI_BASE_URL, DEFAULT_COMFYUI_TIMEOUT_MS, DEFAULT_COMFYUI_WORKFLOW_LABEL, DEFAULT_GOOGLE_ENDPOINT, DEFAULT_GOOGLE_MODEL, DEFAULT_OPENAI_BASE_URL, DEFAULT_OPENAI_MODEL, DEFAULT_SEEDREAM_BASE_URL, DEFAULT_SEEDREAM_MODEL, DEFAULT_XAI_BASE_URL, DEFAULT_XAI_MODEL, DEFAULT_ZHIPU_BASE_URL, DEFAULT_ZHIPU_MODEL, DASHSCOPE_API_KEY_ENV, GOOGLE_API_KEY_ENV, IMAGE_PROVIDERS, OPENAI_API_KEY_ENV, OPENAI_COMPAT_API_KEY_ENV, SEEDREAM_API_KEY_ENV, XAI_API_KEY_ENV, ZHIPU_API_KEY_ENV, activeComfyUIWorkflow, resolveComfyUIWorkflows, type OpenAICompatChannel, type ArkBackgroundMode, type ArkOutputFormat, type ArkOutputOptions, type ComfyUIWorkflowEntry, type ImageProvider } from './shared.js';
 export { ARK_BACKGROUND_MODES, ARK_OUTPUT_FORMATS, DEFAULT_CLOUD_TIMEOUT_MS, DEFAULT_DASHSCOPE_ENDPOINT, DEFAULT_DASHSCOPE_MODEL, DEFAULT_COMFYUI_BASE_URL, DEFAULT_COMFYUI_TIMEOUT_MS, DEFAULT_COMFYUI_WORKFLOW_LABEL, DEFAULT_GOOGLE_ENDPOINT, DEFAULT_GOOGLE_MODEL, DEFAULT_OPENAI_BASE_URL, DEFAULT_OPENAI_MODEL, DEFAULT_SEEDREAM_BASE_URL, DEFAULT_SEEDREAM_MODEL, DEFAULT_XAI_BASE_URL, DEFAULT_XAI_MODEL, DEFAULT_ZHIPU_BASE_URL, DEFAULT_ZHIPU_MODEL, DASHSCOPE_API_KEY_ENV, GOOGLE_API_KEY_ENV, IMAGE_PROVIDERS, OPENAI_API_KEY_ENV, OPENAI_COMPAT_API_KEY_ENV, SEEDREAM_API_KEY_ENV, XAI_API_KEY_ENV, ZHIPU_API_KEY_ENV, activeComfyUIWorkflow, resolveComfyUIWorkflows, type ArkBackgroundMode, type ArkOutputFormat, type ArkOutputOptions, type ComfyUIWorkflowEntry, type ImageProvider, };
 /** Default workspace subfolder that receives generated image files. */
 export declare const DEFAULT_WORKSPACE_FOLDER = "dsh-image-gen";
+export declare function mediaFolder(folder: string | undefined, kind: 'images' | 'videos'): string;
 /** Google tool-level controls. Aligned with gemini-3.1-flash-image's common set. */
 export declare const ASPECT_RATIOS: readonly ["1:1", "3:2", "2:3", "4:3", "3:4", "4:5", "5:4", "16:9", "9:16", "21:9"];
 export declare const IMAGE_SIZES: readonly ["1K", "2K", "4K"];
 export type AspectRatio = typeof ASPECT_RATIOS[number];
 export type ImageSize = typeof IMAGE_SIZES[number];
 /** Bundle configuration from the profile patch and the Web settings page. */
-export interface Config {
+export interface Config extends VideoSettings {
     /** Opt in to public HTTPS:443 result downloads with pinned DNS and no redirects. */
     strictImageDownloads?: boolean;
     providerProxies?: ProviderProxySettings;
@@ -26,6 +28,10 @@ export interface Config {
     googleNative?: boolean;
     openaiBaseURL?: string;
     openaiModel?: string;
+    /** Official image models selected for the workbench model picker. */
+    imageModels?: Partial<Record<Exclude<ImageProvider, 'openai-compat' | 'comfyui' | 'chatgpt-sub' | 'grok-sub' | 'google-sub'>, string[]>>;
+    /** Official image models the user removed; live discovery must not add them back. */
+    imageModelsExcluded?: Partial<Record<Exclude<ImageProvider, 'openai-compat' | 'comfyui' | 'chatgpt-sub' | 'grok-sub' | 'google-sub'>, string[]>>;
     /** Official model size table: ratio -> resolution tier -> pixels. Empty uses model presets. */
     openaiSizes?: Record<string, Record<string, string>>;
     /** OpenAI-compatible relay settings; independent from the official OpenAI row. */
@@ -34,13 +40,14 @@ export interface Config {
     openaiCompatModel?: string;
     /** Models offered by the workbench for the legacy default channel. */
     openaiCompatModels?: string[];
+    /** Legacy default channel models the user removed; live discovery must not add them back. */
+    openaiCompatExcludedModels?: string[];
     /** Additional named relay channels; the flat fields above remain the default channel. */
     openaiCompatChannels?: OpenAICompatChannel[];
     openaiCompatActiveChannel?: string;
     /** Editing model; empty reuses the generation model. */
     openaiCompatSupportsGif?: boolean;
     openaiCompatEditModel?: string;
-    /** Default quality; empty preserves the upstream default by omitting the field. */
     openaiCompatQuality?: string;
     /** Quality values accepted by this relay; independent of resolution tiers. */
     openaiCompatQualityOptions?: string[];
@@ -58,7 +65,7 @@ export interface Config {
       * `/v1/tasks/{task_id}` — that format also switches generation itself to
       * the async task flow. Defaults to `multipart`.
       */
-    openaiCompatEditFormat?: 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'modelscopeAsync';
+    openaiCompatEditFormat?: 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'modelscopeAsync' | 'openrouterJson';
     /**
      * Extra JSON fields merged into the JSON edit body last (can override the
      * built-in defaults), e.g. SenseNova's `watermark`/`prompt_extend`.
@@ -76,6 +83,8 @@ export interface Config {
      * fixed three. Generation sends the exact configured string.
      */
     openaiCompatSizes?: Record<string, Record<string, string>>;
+    /** Declarative JSON request/response template for custom sync HTTP image APIs. */
+    openaiCompatCustomProtocol?: CustomImageProtocol;
     seedreamBaseURL?: string;
     seedreamModel?: string;
     /**
@@ -113,7 +122,9 @@ export interface Config {
     comfyuiTimeoutMs?: number;
     /** Also write every generated image as a file under the session workspace. */
     saveToWorkspace?: boolean;
-    /** Workspace subfolder for generated images; empty means the workspace root. */
+    /** Prefer one workspace MP4 over an internal attachment. */
+    saveVideoToWorkspace?: boolean;
+    /** Workspace subfolder for generated media; empty means the workspace root. */
     workspaceFolder?: string;
     /** Show the provider switcher beside the chat input. */
     showProviderPill?: boolean;
@@ -165,6 +176,7 @@ export declare function resolveProvider(config: Config): {
     imageSize: string;
     editFormat: CompatEditFormat;
     editExtra: Record<string, unknown>;
+    customProtocol?: CustomImageProtocol;
 } | {
     provider: 'seedream';
     apiKeyEnv: string;

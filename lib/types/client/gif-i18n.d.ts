@@ -1,8 +1,9 @@
+import { type LocaleDictionary, type UiLanguage } from './locale-language.js';
 /**
  * Copy for the GIF player and the card's saved-file opener, kept apart from
  * the plugin dictionary so this UI ships as its own files.
  */
-export declare const GIF_TEXT: {
+declare const GIF_BASE: {
     readonly zh: {
         readonly gifBadge: "GIF 动图";
         readonly openInSidebar: "在右侧栏打开";
@@ -170,6 +171,8 @@ export declare const GIF_TEXT: {
         readonly gifSheetTooLarge: "The animation is too large to build a reference sheet";
     };
 };
-export type GifTextKey = keyof typeof GIF_TEXT.zh;
+export type GifTextKey = keyof typeof GIF_BASE.zh;
 export type GifT = (key: GifTextKey, params?: Record<string, string>) => string;
-export declare function gifT(lang: 'zh' | 'en'): GifT;
+export declare const GIF_TEXT: LocaleDictionary<GifTextKey>;
+export declare function gifT(lang: UiLanguage): GifT;
+export {};

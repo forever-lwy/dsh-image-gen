@@ -2,6 +2,8 @@
 import type { ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment';
 export declare const IMAGE_RESULT_NODE_KIND = "dsh-image-result";
 export interface ImageResultPresentation {
+    /** Time of the original tool result, even when an old chat is replayed. */
+    readonly createdAt?: number;
     /**
      * The stored raster attachment. Absent for an SVG result, which the
      * attachment layer cannot store and which travels as `svg` markup instead.
@@ -32,7 +34,14 @@ export type RasterImageResult = ImageResultPresentation & {
 };
 /** True for a stored raster result, narrowing away the SVG-only shape. */
 export declare function isRasterResult(result: ImageResultPresentation): result is RasterImageResult;
+export interface BatchFailure {
+    index: number;
+    prompt: string;
+}
+/** Accept only complete, unambiguous positions from an ordered batch. */
+export declare function batchFailures(meta: unknown): BatchFailure[];
 interface ImageResultState {
+    readonly failures: readonly BatchFailure[];
     /** Owning conversation turn; PTC (run_code) sub-call results carry no turn. */
     readonly turn?: number;
     readonly results: readonly (ImageResultPresentation & {
@@ -40,6 +49,7 @@ interface ImageResultState {
     })[];
 }
 interface EventLike {
+    readonly time?: number;
     readonly type: string;
     readonly seq: number;
     readonly data: Record<string, unknown>;
@@ -55,7 +65,7 @@ interface ContextLike<State> {
     readonly start?: MatchLike;
     readonly state?: State;
 }
-interface ConversationNodeDefinitionLike<State> {
+export interface ConversationNodeDefinitionLike<State> {
     readonly kind: string;
     readonly target: 'chat';
     match(event: EventLike): {
@@ -68,12 +78,9 @@ interface ConversationNodeDefinitionLike<State> {
     }, match: MatchLike): State;
     buildViewNode(context: ContextLike<State>): Record<string, unknown> | null;
 }
-/** Default definition for the successful images from each Tool invocation. */
+/** Default definition for successful images produced in one conversation turn. */
 export declare const imageResultDefinition: ConversationNodeDefinitionLike<ImageResultState>;
-/**
- * Give each image Tool result its own Chat row at the event that produced it.
- * PTC (run_code) sub-calls already have their own stable sub-call identity.
- */
+/** Group image results from one turn so repeated single-image calls still form one collection. */
 export declare function createImageResultDefinition(): ConversationNodeDefinitionLike<ImageResultState>;
 /**
  * Identity of one result inside a card. A stored image is its attachment; an

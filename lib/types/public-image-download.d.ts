@@ -6,6 +6,8 @@ interface DownloadOptions {
     signal?: AbortSignal;
     authorization?: string;
     acceptSvg?: boolean;
+    headers?: Record<string, string>;
+    timeoutMs?: number;
 }
 interface DownloadDeps {
     lookup?: (host: string, options: {
@@ -21,4 +23,6 @@ export declare function downloadPublicImage(value: string, options: DownloadOpti
     data: Uint8Array;
     contentType: string | undefined;
 }>;
+/** Stream a pinned public HTTPS file, such as a video result, without imposing the image helper's 30s total timeout. */
+export declare function streamPublicFile(value: string, options: DownloadOptions, deps?: DownloadDeps): AsyncGenerator<Uint8Array>;
 export {};

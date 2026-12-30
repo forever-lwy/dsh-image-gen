@@ -22,6 +22,7 @@ export declare const IMPORT_ROUTE: string;
 export declare const DELETE_ROUTE: string;
 /** Same-origin route used by the browser image workbench. */
 export declare const STUDIO_ROUTE: string;
+export declare const STUDIO_MAX_REFERENCES = 5;
 /** Same-origin route for built-in prompt inspiration metadata and images. */
 export declare const INSPIRATION_ROUTE: string;
 /** Browser route used for saving generated images to workspace on demand. */
@@ -32,6 +33,104 @@ export declare const ZIP_ROUTE: string;
 export declare const THUMB_ROUTE: string;
 export declare const PREVIEW_ROUTE: string;
 export declare const VAULT_ROUTE: string;
+export declare const VIDEO_ROUTE: string;
+export declare const VIDEO_STUDIO_ROUTE: string;
+export declare const VIDEO_CREDENTIAL_COPY_ROUTE: string;
+/** Browser route used to mirror image gallery metadata in the DSH process. */
+export declare const GALLERY_ROUTE: string;
+export declare const VIDEO_RATIOS: readonly ["16:9", "9:16", "1:1"];
+export declare const VIDEO_PROVIDERS: readonly ["openai-compat", "seedream", "dashscope", "kling", "google", "comfyui"];
+export type VideoProvider = typeof VIDEO_PROVIDERS[number];
+export declare const VIDEO_PROVIDER_NAMES: Record<Exclude<VideoProvider, 'openai-compat'>, string>;
+export interface VideoStudioInput {
+    /** One image shared by all shots. The provider decides how to use it. */
+    reference?: ImageAttachmentRef;
+    /** Exact first frame of a single clip, or of every shot that has no slot of its own. */
+    firstFrame?: ImageAttachmentRef;
+    /** Exact last frame. Only a single clip can end on one. */
+    lastFrame?: ImageAttachmentRef;
+    /** One first frame per shot, `null` where a shot uses the shared frame or none. */
+    shotFrames?: (ImageAttachmentRef | null)[];
+    shots?: string[];
+    shotSeconds?: number[];
+    workspaceId?: string;
+    provider?: VideoProvider;
+    channel?: string;
+    prompt: string;
+    size: string;
+    seconds?: string;
+}
+export interface VideoStudioTask extends VideoStudioInput {
+    planId?: string;
+    shot_count?: number;
+    finished_shots?: number;
+    clips?: VideoAsset[];
+    task_id: string;
+    createdAt: number;
+    model: string;
+    elapsed_seconds: number;
+    status: 'submitting' | 'processing' | 'downloading' | 'completed' | 'failed' | 'timeout';
+    progress?: number;
+    downloadedBytes?: number;
+    asset?: VideoAsset;
+    error?: string;
+    /** The provider accepted work that can be finished without a new paid request. */
+    resumable?: boolean;
+    warnings: string[];
+}
+export interface VideoStudioState {
+    defaultSource?: string;
+    channels: {
+        id: string;
+        provider: VideoProvider;
+        channel?: string;
+        label: string;
+        model: string;
+        configured: boolean;
+        capabilities?: {
+            frames: 'none' | 'first' | 'first-last';
+            reference: boolean;
+        };
+    }[];
+    tasks: VideoStudioTask[];
+    history: VideoHistoryAsset[];
+    /** All process-persisted video metadata used to restore the browser gallery. */
+    gallery?: VideoHistoryAsset[];
+}
+/** Persist the final cut's order independently of each shot's original generation task. */
+export interface VideoHistoryAsset extends VideoAsset {
+    reference?: ImageAttachmentRef;
+    clipIds?: string[];
+    /** Films use a short title for display. Keep the full, editable prompt separately. */
+    storyboard?: {
+        prompt: string;
+        shots: string[];
+        shotSeconds: number[];
+    };
+}
+/** Provider-specific errors can arrive as text even on a successful HTTP response. */
+export declare function videoQuotaExhausted(message: string): boolean;
+export interface VideoAsset {
+    filmId?: string;
+    shotIndex?: number;
+    shotCount?: number;
+    workspaceId?: string;
+    /** Generation metadata used when a finished video is reopened in Studio. */
+    provider?: VideoProvider;
+    channel?: string;
+    size?: string;
+    requestedSeconds?: string;
+    id: string;
+    model: string;
+    prompt: string;
+    createdAt: number;
+    width: number;
+    height: number;
+    seconds: number;
+    bytes: number;
+    warnings: string[];
+}
+export declare function videoUrl(id: string): string;
 export declare const VAULT_REFS_ROUTE: string;
 export declare const VAULT_DELETE_ROUTE: string;
 export declare const ZIP_PROGRESS_ROUTE: string;
@@ -47,12 +146,20 @@ export interface SettingsHealth {
 }
 /** Browser route the workbench infinite canvas pushes live state through. */
 export declare const CANVAS_STATE_ROUTE: string;
+/** Browser route the workbench infinite canvas long-polls for host-initiated mutations and posts ACKs. */
+export declare const CANVAS_MUTATIONS_ROUTE: string;
 /** Upload a selected canvas original to the host attachment store. */
 export declare const CANVAS_ASSET_ROUTE: string;
 export declare const SUBSCRIPTION_LOGIN_ROUTE: string;
 export declare const SUBSCRIPTION_STATUS_ROUTE: string;
+/** Semantic role carried on workflow edges between canvas nodes. */
+export declare const CANVAS_EDGE_ROLES: readonly ["first", "last", "reference", "style", "tail", "derive"];
+export type CanvasEdgeRole = typeof CANVAS_EDGE_ROLES[number];
+/** Supported visual accent colors for in-canvas workspace sections. */
+export declare const CANVAS_SECTION_COLORS: readonly ["slate", "blue", "violet", "amber", "emerald"];
+export type CanvasSectionColor = typeof CANVAS_SECTION_COLORS[number];
 /** Coarse model-facing kind of one shape on the workbench infinite canvas. */
-export type CanvasNodeKind = 'image' | 'draw' | 'text' | 'note' | 'geo' | 'arrow' | 'frame' | 'other';
+export type CanvasNodeKind = 'image' | 'video' | 'prompt' | 'section' | 'draw' | 'text' | 'note' | 'geo' | 'arrow' | 'frame' | 'other';
 /** Every accepted canvas node kind, for validating untrusted pushes. */
 export declare const CANVAS_NODE_KINDS: readonly CanvasNodeKind[];
 /**
@@ -67,6 +174,16 @@ export declare const CANVAS_MAX_SELECTION_ITEMS = 16;
  * drift apart. Sized to keep the model-facing digest compact.
  */
 export declare const CANVAS_MAX_NODES = 48;
+/** Cap on the workflow edge inventory reported alongside canvas nodes. */
+export declare const CANVAS_MAX_EDGES = 128;
+/** Cap on the number of operations inside one Agent mutation batch. */
+export declare const CANVAS_MAX_MUTATION_OPS = 40;
+/** Cap on prompt/text length accepted inside one Agent canvas mutation op. */
+export declare const CANVAS_MAX_MUTATION_PROMPT_CHARS = 2000;
+/** Cap on optional review reason attached to one Agent `update_node` op. */
+export declare const CANVAS_MAX_REVIEW_NOTE_CHARS = 240;
+/** Cap on React Flow node/edge ID length accepted across canvas routes. */
+export declare const CANVAS_MAX_NODE_ID_CHARS = 128;
 /** Same shared-cap contract as CANVAS_MAX_NODES, for the selection kind list. */
 export declare const CANVAS_MAX_SELECTION_KINDS = 8;
 /**
@@ -78,6 +195,8 @@ export declare const CANVAS_MAX_SELECTION_KINDS = 8;
 export declare const CANVAS_MAX_PROMPT_CHARS = 120;
 /** One shape on the workbench infinite canvas, summarized for the model. */
 export interface CanvasNodeSummary {
+    /** React Flow node ID, enabling targeted incremental edits and edge references. */
+    id?: string;
     kind: CanvasNodeKind;
     /** Gallery id when the shape is a generated image landed from the bus. */
     galleryId?: string;
@@ -100,6 +219,25 @@ export interface CanvasNodeSummary {
     provider?: string;
     /** Model (or ComfyUI workflow label) the landed image was generated with. */
     model?: string;
+    /** Current workflow status (video: idle/submitting/.../completed; image: draft/ready/generating/error). */
+    status?: string;
+    /** True when an upstream edit made a completed video node out of date. */
+    stale?: boolean;
+    /** Aspect ratio string such as "16:9". */
+    ratio?: string;
+    /** Planned duration in seconds for video shot nodes. */
+    seconds?: string;
+    /** Whether an image node has media or a prompt/character card has a bound reference image. */
+    hasImage?: boolean;
+    /** Enclosing workspace section node ID when this shape belongs to a section. */
+    sectionId?: string;
+}
+/** One workflow edge connecting two canvas nodes. */
+export interface CanvasEdgeSummary {
+    id: string;
+    source: string;
+    target: string;
+    role?: CanvasEdgeRole;
 }
 /** What is currently selected on the canvas. */
 export interface CanvasSelectionSummary {
@@ -114,19 +252,25 @@ export interface CanvasSelectionSummary {
     items?: readonly CanvasNodeSummary[];
 }
 /**
- * One live state push from a browser tldraw instance of the workbench canvas.
+ * One live state push from a browser canvas instance.
  * The browser owns the canvas; the host keeps only this compact mirror, so
  * the conversation agent can reason about (and look at) what the user sees.
  */
 export interface CanvasStatePush {
-    /** Tldraw editor id; distinguishes simultaneously mounted canvases. */
+    /** Mounted canvas editor id; distinguishes simultaneously mounted canvases. */
     clientInstance: string;
+    /** Active workspace ID associated with the canvas bucket, if known. */
+    workspaceId?: string;
     /** False on the final push right before a canvas unmounts. */
     connected: boolean;
     /** Total shape count on the current page (the node list may be capped). */
     nodeCount: number;
     /** Capped shape inventory, capped client-side before transport. */
     nodes?: readonly CanvasNodeSummary[];
+    /** Total workflow edge count on the current canvas. */
+    edgeCount?: number;
+    /** Capped workflow edge inventory for DAG topology reasoning. */
+    edges?: readonly CanvasEdgeSummary[];
     selection?: CanvasSelectionSummary;
     /**
      * PNG data-URL screenshot of the current selection, pushed whenever a
@@ -142,6 +286,81 @@ export interface CanvasStatePush {
     /** Monotonic per mounted editor, including its final disconnect. */
     sequence?: number;
     updatedAt: number;
+}
+/**
+ * Pure graph mutation operations pushed from Host Agent tools to the browser canvas.
+ * Deliberately excludes any generation/billing triggers or full-canvas clear actions.
+ */
+export type CanvasMutationOp = {
+    op: 'add_node';
+    id: string;
+    nodeType: 'prompt' | 'image' | 'video' | 'note' | 'section';
+    title?: string;
+    prompt?: string;
+    text?: string;
+    ratio?: string;
+    seconds?: string;
+    attachment?: ImageAttachmentRef;
+    bgColor?: string;
+    sectionId?: string;
+    color?: CanvasSectionColor;
+} | {
+    op: 'update_node';
+    nodeId: string;
+    title?: string;
+    prompt?: string;
+    text?: string;
+    ratio?: string;
+    seconds?: string;
+    sectionId?: string | null;
+    color?: CanvasSectionColor;
+    reviewNote?: string;
+} | {
+    op: 'connect';
+    sourceId: string;
+    targetId: string;
+    role?: 'first' | 'last' | 'reference' | 'style';
+} | {
+    op: 'disconnect';
+    edgeId?: string;
+    sourceId?: string;
+    targetId?: string;
+} | {
+    op: 'remove_nodes';
+    nodeIds: readonly string[];
+    allowDeleteMedia?: boolean;
+} | {
+    op: 'auto_layout';
+    sectionId?: string;
+} | {
+    op: 'focus_nodes';
+    nodeIds?: readonly string[];
+    selectIds?: readonly string[];
+};
+/** One ordered batch of graph mutations queued for a connected canvas instance. */
+export interface CanvasMutationBatch {
+    mutationId: string;
+    seq: number;
+    createdAt: number;
+    summary?: string;
+    ops: readonly CanvasMutationOp[];
+}
+/** Diagnostic entry reported when one op in a mutation batch is safely skipped. */
+export interface CanvasMutationSkippedOp {
+    index: number;
+    op: CanvasMutationOp['op'];
+    reason: string;
+}
+/** Browser acknowledgement posted back after applying a mutation batch. */
+export interface CanvasMutationAck {
+    clientInstance: string;
+    mutationId: string;
+    ok: boolean;
+    appliedNodeIds: readonly string[];
+    appliedEdgeIds: readonly string[];
+    removedNodeIds?: readonly string[];
+    skippedOps?: readonly CanvasMutationSkippedOp[];
+    error?: string;
 }
 /** Namespace persisted through DSH Settings. */
 export declare const IMAGE_GENERATION_NAMESPACE = "image-generation";
@@ -162,15 +381,31 @@ export type ImageProvider = typeof IMAGE_PROVIDERS[number];
 export declare const SUBSCRIPTION_PROVIDERS: readonly ["chatgpt-sub", "grok-sub", "google-sub"];
 export type SubscriptionProvider = typeof SUBSCRIPTION_PROVIDERS[number];
 /** True when the provider generates through a logged-in subscription account. */
-export declare function isSubscriptionProvider(provider: ImageProvider): provider is SubscriptionProvider;
+export declare function isSubscriptionProvider(provider: string): provider is SubscriptionProvider;
 /** Providers supported by the first browser workbench release. */
 export declare const CLOUD_IMAGE_PROVIDERS: readonly ["google", "openai", "openai-compat", "seedream", "dashscope", "xai", "zhipu"];
 export type CloudImageProvider = typeof CLOUD_IMAGE_PROVIDERS[number];
+/** API-key providers with their own model fields, excluding the relay row. */
+export type OfficialImageProvider = Exclude<CloudImageProvider, 'openai-compat'>;
+/** True for an API-key provider with its own model fields. */
+export declare function isOfficialImageProvider(provider: string): provider is OfficialImageProvider;
 /** Normalize the relay model list while keeping the legacy default model selectable. */
 export declare function resolveOpenAICompatModels(config: {
     openaiCompatModel?: string;
     openaiCompatModels?: readonly string[];
 }): string[];
+/** Normalize explicit removals, dropping ids that are currently selectable. */
+export declare function resolveModelExclusions(excluded: readonly string[] | undefined, selectable: readonly string[] | undefined): string[];
+export interface ResolvedModelSelection {
+    model: string;
+    models: string[];
+    excluded: string[];
+}
+/** Resolve the saved default, allowed list, and exclusions of a relay channel. */
+export declare function resolveCompatModelSelection(model: string | undefined, models: readonly string[] | undefined, excluded: readonly string[] | undefined): ResolvedModelSelection;
+import { type CustomImageProtocol } from './custom-image-protocol.js';
+export { validateCustomImageProtocol, type CustomImageProtocol } from './custom-image-protocol.js';
+export declare const CUSTOM_CHANNEL_LIVE_TEST_ROUTE = "/api/image-gen/custom-channel/live-test";
 export declare const DEFAULT_OPENAI_COMPAT_CHANNEL_ID = "default";
 export interface OpenAICompatChannel {
     id: string;
@@ -179,31 +414,41 @@ export interface OpenAICompatChannel {
     baseURL: string;
     model: string;
     models?: string[];
+    /** Models the user removed from the selectable list; discovery must not add them back. */
+    excludedModels?: string[];
     editModel?: string;
+    videoModel?: string;
+    videoExtraBody?: Record<string, unknown>;
     supportsGif?: boolean;
     quality?: string;
     qualityOptions?: string[];
     extraBody?: Record<string, unknown>;
     editSizeMode?: 'auto' | 'selected';
     /** `modelscopeAsync` also switches generation to the async task flow (#140). */
-    editFormat?: 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'modelscopeAsync';
+    editFormat?: 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'modelscopeAsync' | 'openrouterJson';
     editExtra?: Record<string, unknown>;
     sizes?: Record<string, Record<string, string>>;
+    customProtocol?: CustomImageProtocol;
 }
 export interface OpenAICompatChannelSource {
     openaiCompatLabel?: string;
     openaiCompatBaseURL?: string;
     openaiCompatModel?: string;
     openaiCompatModels?: readonly string[];
+    /** Legacy default channel models the user removed; discovery must not add them back. */
+    openaiCompatExcludedModels?: readonly string[];
     openaiCompatSupportsGif?: boolean;
     openaiCompatEditModel?: string;
+    openaiCompatVideoModel?: string;
+    openaiCompatVideoExtraBody?: Record<string, unknown>;
     openaiCompatQuality?: string;
     openaiCompatQualityOptions?: readonly string[];
     openaiCompatExtraBody?: Record<string, unknown>;
     openaiCompatEditSizeMode?: 'auto' | 'selected';
-    openaiCompatEditFormat?: 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'modelscopeAsync';
+    openaiCompatEditFormat?: 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'modelscopeAsync' | 'openrouterJson';
     openaiCompatEditExtra?: Record<string, unknown>;
     openaiCompatSizes?: Record<string, Record<string, string>>;
+    openaiCompatCustomProtocol?: CustomImageProtocol;
     openaiCompatChannels?: readonly OpenAICompatChannel[];
     openaiCompatActiveChannel?: string;
 }
@@ -212,15 +457,15 @@ export declare function openAICompatKeyRef(channelId: string): string;
 export declare function resolveOpenAICompatChannels(source: OpenAICompatChannelSource): OpenAICompatChannel[];
 export declare function resolveOpenAICompatChannel(source: OpenAICompatChannelSource, channelId?: string): OpenAICompatChannel;
 /**
- * Providers the browser workbench can drive: the BYOK cloud set plus the
- * logged-in subscription channels. ComfyUI stays out; it has its own workflow
- * pipeline and no shared request shape.
+ * Providers the browser workbench can drive: the BYOK cloud set, the
+ * logged-in subscription channels, and ComfyUI, whose "models" are the
+ * imported named workflows (see `StudioProviderProfile.workflows`).
  */
-export declare const STUDIO_PROVIDERS: readonly ["google", "openai", "openai-compat", "seedream", "dashscope", "xai", "zhipu", "chatgpt-sub", "grok-sub", "google-sub"];
-export type StudioProvider = CloudImageProvider | SubscriptionProvider;
+export declare const STUDIO_PROVIDERS: readonly ["google", "openai", "openai-compat", "seedream", "dashscope", "xai", "zhipu", "chatgpt-sub", "grok-sub", "google-sub", "comfyui"];
+export type StudioProvider = CloudImageProvider | SubscriptionProvider | 'comfyui';
 export declare function studioTargetKey(provider: StudioProvider, channel?: string): string;
 /** True when the provider is selectable in the browser workbench. */
-export declare function isStudioProvider(provider: ImageProvider): provider is StudioProvider;
+export declare function isStudioProvider(provider: string): provider is StudioProvider;
 /** Default timeout for API-key cloud generation in the browser workbench. */
 export declare const DEFAULT_CLOUD_TIMEOUT_MS = 150000;
 /** Timeout for one subscription image call, shared by the tool path and the
@@ -260,6 +505,7 @@ export declare const DASHSCOPE_API_KEY_ENV = "DASHSCOPE_API_KEY";
 export declare const XAI_API_KEY_ENV = "XAI_API_KEY";
 /** Zhipu credential reference; matches the official Zhipu SDK environment name. */
 export declare const ZHIPU_API_KEY_ENV = "ZHIPUAI_API_KEY";
+export declare const KLING_API_KEY_ENV = "KLING_API_KEY";
 /** The credential reference each cloud provider's API key is stored under. */
 export declare const CLOUD_CREDENTIAL_REFS: Record<CloudImageProvider, string>;
 /** The credential reference storing this provider's API key, when it uses one. */
@@ -268,8 +514,9 @@ export declare function cloudCredentialRef(provider: ImageProvider): string | un
 export declare const PROVIDER_DISPLAY_NAMES: Record<ImageProvider, string>;
 /** English provider names for English UI and English messages. */
 export declare const PROVIDER_ENGLISH_NAMES: Record<ImageProvider, string>;
-/** Default channel names are generated in Chinese; show them in the UI language. Names the user typed pass through. */
-export declare function localizeChannelLabel(label: string, lang: 'zh' | 'en'): string;
+export declare const PROVIDER_LOCALIZED_NAMES: Record<'fr' | 'ru', Record<ImageProvider, string>>;
+export declare function providerDisplayName(provider: ImageProvider, lang: 'zh' | 'en' | 'fr' | 'ru'): string;
+export declare function localizeChannelLabel(label: string, lang: 'zh' | 'en' | 'fr' | 'ru'): string;
 /** Display names for the subscription providers, separate from the BYOK table. */
 export declare const SUBSCRIPTION_PROVIDER_DISPLAY_NAMES: Record<SubscriptionProvider, string>;
 /** One selectable output option exposed by a provider profile. */
@@ -282,6 +529,18 @@ export type StudioWatermark = typeof STUDIO_WATERMARK_VALUES[number];
 export interface StudioWatermarkCapability {
     status: 'supported' | 'unknown' | 'unavailable';
     reason?: 'channel-unconfirmed' | 'model-unconfirmed' | 'account-unconfirmed' | 'edit-format' | 'no-api-control';
+}
+/**
+ * What one imported ComfyUI workflow takes from a workbench request: how many
+ * reference images fill its {{image}} inputs (0 = text-to-image only) and
+ * whether {{width}}/{{height}} let the ratio picker set the frame size.
+ */
+export interface StudioWorkflowInfo {
+    name: string;
+    images: number;
+    size: boolean;
+    /** False when the workflow has no {{seed}} input: it reports no seed and cannot be re-run with one. */
+    seed?: boolean;
 }
 /** Browser-safe provider description. Credentials and endpoints never cross this boundary. */
 export interface StudioProviderProfile {
@@ -297,6 +556,8 @@ export interface StudioProviderProfile {
     /** Selectable generation models; absent means the single default model. */
     modelOptions?: StudioOption[];
     configured: boolean;
+    /** The separate editing model can be ready even when generation has no selectable default. */
+    configuredForEdit?: boolean;
     supportsEditing: boolean;
     ratioOptions: StudioOption[];
     qualityOptions: StudioOption[];
@@ -311,10 +572,18 @@ export interface StudioProviderProfile {
     /** Generation options retained for clients predating operation-specific capabilities. */
     watermarkOptions?: StudioOption[];
     watermarkCapabilities?: Record<'generate' | 'edit', StudioWatermarkCapability>;
+    /** ComfyUI only: the imported workflows offered as "models", with their placeholder slots. */
+    workflows?: StudioWorkflowInfo[];
 }
 /** A model picker/request must use the same operation-specific default. */
 export declare function studioModelForMode(profile: StudioProviderProfile, mode: 'generate' | 'edit'): string;
 export declare function studioModelOptionsForMode(profile: StudioProviderProfile, mode: 'generate' | 'edit'): StudioOption[];
+/** Whether a provider profile can serve the requested operation. */
+export declare function studioProfileConfigured(profile: StudioProviderProfile | undefined, mode?: 'generate' | 'edit'): boolean;
+/** The ComfyUI workflow a request names, when the profile is a ComfyUI one. */
+export declare function studioWorkflow(profile: Pick<StudioProviderProfile, 'workflows'> | undefined, model: string): StudioWorkflowInfo | undefined;
+/** Whether a profile can run the given mode at all (a ComfyUI install may only have image-input workflows). */
+export declare function studioProfileSupportsMode(profile: StudioProviderProfile, mode: 'generate' | 'edit'): boolean;
 export declare function studioWatermarkCapability(profile: StudioProviderProfile | undefined, mode: 'generate' | 'edit'): StudioWatermarkCapability;
 /** Lightweight workspace description exposed to the client for scoping. */
 export interface StudioWorkspaceInfo {
@@ -331,8 +600,6 @@ export interface StudioConfigResponse {
     modelDiscoveryPending?: boolean;
     workspaceRoot?: string | undefined;
     workspaces?: StudioWorkspaceInfo[] | undefined;
-    /** Public tldraw SDK license key for the infinite canvas; absent when unset. */
-    tldrawLicenseKey?: string | undefined;
 }
 /** A browser-uploaded reference image used for one editing request. */
 export interface StudioEncodedReference {
@@ -372,6 +639,8 @@ export interface StudioGenerateRequest {
     references?: StudioReference[];
     count?: number | undefined;
     workspaceRoot?: string | undefined;
+    /** ComfyUI only: reuse this {{seed}} instead of a random one (re-run a result). */
+    seed?: number | undefined;
 }
 /** One individual generated image item in a workbench batch. */
 export interface StudioGeneratedItem {
@@ -385,6 +654,8 @@ export interface StudioGeneratedItem {
         bytes: number;
         mediaType: ImageMediaType;
     } | undefined;
+    /** ComfyUI only: the concrete {{seed}} the workflow ran with. */
+    seed?: number | undefined;
 }
 /** One completed workbench request. */
 export interface StudioGenerateResponse extends StudioGeneratedItem {
@@ -410,6 +681,7 @@ export declare const DEFAULT_DASHSCOPE_ENDPOINT = "https://dashscope.aliyuncs.co
 export declare const DEFAULT_XAI_BASE_URL = "https://api.x.ai/v1";
 export declare const DEFAULT_ZHIPU_BASE_URL = "https://open.bigmodel.cn/api/paas/v4";
 export declare const DEFAULT_COMFYUI_BASE_URL = "http://127.0.0.1:8188";
+export declare const DEFAULT_KLING_BASE_URL = "https://api-beijing.klingai.com";
 export declare const DEFAULT_COMFYUI_TIMEOUT_MS = 300000;
 export declare const DEFAULT_COMFYUI_WORKFLOW_LABEL = "API workflow";
 export declare const MAX_COMFYUI_WORKFLOW_BYTES: number;
@@ -448,19 +720,38 @@ export interface ArkOutputOptions {
  * The generation caller enables it via `seedreamGeneratesTransparent`.
  * Seedream 5.5 needs an explicit opaque selection because Ark defaults to auto.
  */
-export declare function arkOutputBody(options: ArkOutputOptions | undefined, { background, explicitOpaque }?: {
+export declare function arkOutputBody(options: ArkOutputOptions | undefined, { background, explicitOpaque, outputFormat }?: {
     background?: boolean;
     explicitOpaque?: boolean;
+    outputFormat?: boolean;
 }): Record<string, unknown>;
 /** Whether text-to-image accepts `background: transparent`: Seedream 5.5 only. */
 export declare function seedreamGeneratesTransparent(model: string): boolean;
+/**
+ * Ark documents `output_format` for Seedream 5.x only; Seedream 4.x, 3.x and
+ * SeedEdit reject the field. Other names, such as `ep-` inference endpoint
+ * IDs, still send it and rely on {@link seedreamRejectsOutputFormat} to retry.
+ */
+export declare function seedreamSupportsOutputFormat(model: string): boolean;
+/**
+ * Whether an Ark HTTP 400 body rejects only the `output_format` field. Such a
+ * request was refused before generation, so sending it once more without the
+ * field cannot charge twice.
+ */
+export declare function seedreamRejectsOutputFormat(status: number, text: string): boolean;
 /** Default model names. */
 export declare const DEFAULT_GOOGLE_MODEL = "gemini-3.1-flash-image";
 export declare const DEFAULT_OPENAI_MODEL = "gpt-image-2.6-flare";
-export declare const DEFAULT_SEEDREAM_MODEL = "doubao-seedream-5-0-pro-260628";
-/** The Seedream model a request should use: a retired one is replaced, anything else is kept. */
+export declare const DEFAULT_SEEDREAM_MODEL = "doubao-seedream-5-5-261028";
+/** Canonical request id for an official model; retired Seedream ids map onward and empty stays empty. */
+export declare function canonicalOfficialModelId(provider: OfficialImageProvider, model: string | undefined): string;
+/** The Seedream model a request should use: an explicit empty value still resolves to the built-in default. */
 export declare function currentSeedreamModel(model: string | undefined): string;
 export declare const DEFAULT_DASHSCOPE_MODEL = "qwen-image-3.0";
+/** Model families documented for DashScope's native multimodal image endpoint. */
+export declare function isDashScopeImageModel(model: string): boolean;
+/** Wan 2.7 uses the same endpoint as Qwen Image with a higher minimum pixel count. */
+export declare function isDashScopeWan27ImageModel(model: string): boolean;
 export declare const DEFAULT_XAI_MODEL = "grok-imagine-image-2.0";
 export declare const DEFAULT_ZHIPU_MODEL = "glm-image";
 /** One named ComfyUI API-format workflow imported through settings. */
@@ -497,10 +788,48 @@ export declare function mergeComfyUIPrompt(preset: string | undefined, user: str
 /** Default models for the subscription channels; fixed by the bridge protocol. */
 export declare const DEFAULT_SUBSCRIPTION_MODELS: Record<SubscriptionProvider, string>;
 export declare const DEFAULT_MODELS: Record<ImageProvider, string>;
+/** Settings fields that resolve an official provider's selectable model set. */
+export interface OfficialModelSettings {
+    googleModel?: string;
+    openaiModel?: string;
+    seedreamModel?: string;
+    dashscopeModel?: string;
+    xaiModel?: string;
+    zhipuModel?: string;
+    imageModels?: Partial<Record<OfficialImageProvider, readonly string[]>>;
+    imageModelsExcluded?: Partial<Record<OfficialImageProvider, readonly string[]>>;
+}
+/**
+ * Resolve an official provider's default, selectable list, and exclusions.
+ * A missing stored field keeps the built-in default; an explicit empty value
+ * uses the first allowed selected model (or no model at all).
+ */
+export declare function resolveOfficialModelSelection(settings: OfficialModelSettings, provider: OfficialImageProvider): ResolvedModelSelection;
 /**
  * Official consoles where each API-key provider issues keys, linked next to
  * the key field (#109). Relays (openai-compat), ComfyUI and the subscription
  * channels have no single place to get one.
  */
 export declare const API_KEY_CONSOLE_URLS: Partial<Record<ImageProvider, string>>;
+export interface OpenAICompatPreset {
+    readonly id: string;
+    readonly label: string;
+    /** Optional Chinese display label; falls back to `label`. */
+    readonly labelZh?: string;
+    readonly baseURL: string;
+    readonly defaultModel: string;
+    /** Separate image-editing model when the platform splits generation and editing. */
+    readonly defaultEditModel?: string;
+    readonly models: readonly string[];
+    readonly apiKeyConsoleURL: string;
+}
+/**
+ * Optional one-click presets for OpenAI-compatible image relays.
+ * Users can still enter any custom relay URL and model list freely.
+ */
+export declare const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[];
+/** Normalize an HTTPS OpenAI-compatible endpoint for stable comparisons. */
+export declare function openAICompatEndpointIdentity(baseURL: string | undefined): string | undefined;
+/** Return the matching OpenAI-compatible relay preset for a base URL, if any. */
+export declare function matchOpenAICompatPreset(baseURL: string | undefined): OpenAICompatPreset | undefined;
 export declare const DEFAULT_BASE_URLS: Record<ImageProvider, string>;

@@ -26,7 +26,20 @@ export interface StudioViewState {
     currentBatch: GalleryItem[] | null;
     selectedBatchIds: string[];
     batchKind: StudioBatchKind | null;
+    /** Viewport state is optional for compatibility with sessions saved by older builds. */
+    canvasSurface?: 'preview' | 'infinite';
+    zoom?: number;
+    fit?: boolean;
+    offset?: {
+        x: number;
+        y: number;
+    };
 }
+/**
+ * The selection after the gallery reloaded: the fresh record of a saved item,
+ * null for a saved item that was deleted, and an unsaved result unchanged.
+ */
+export declare function keepSelection(current: GalleryItem, next: readonly GalleryItem[], previousIds: ReadonlySet<string> | undefined): GalleryItem | null;
 /** A reference image kept across unmount. Blob URLs are not part of this. */
 export interface StudioFormReference {
     id: string;
@@ -65,6 +78,51 @@ export interface StudioProviderSelection {
     channel?: string | undefined;
     model: string;
 }
+/** Output parameters remembered for one provider/channel target. */
+export interface StudioProviderOutputParams {
+    ratio: string;
+    quality: string;
+    resolution: string;
+    generationQuality: string;
+    watermark: StudioWatermark;
+}
+export type StudioProviderOutputParamsMap = Record<string, StudioProviderOutputParams>;
+export interface CanvasToolbarNaturalWidthGroup {
+    gap: number;
+    childWidths: readonly number[];
+}
+/** Width occupied by the canvas toolbar's currently visible full-mode controls. */
+export declare function canvasToolbarNaturalWidth(options: {
+    paddingX: number;
+    gridGap: number;
+    groups: readonly CanvasToolbarNaturalWidthGroup[];
+}): number;
+export declare function canvasToolbarCenteredGridFitWidth(options: {
+    paddingX: number;
+    gridGap: number;
+    groups: readonly CanvasToolbarNaturalWidthGroup[];
+}): number;
+export declare function studioProviderOutputParamsEqual(left: StudioProviderOutputParams | undefined, right: StudioProviderOutputParams): boolean;
+export declare const STUDIO_PROVIDER_PARAMS_STORAGE_KEY = "dsh-ig-studio-provider-params";
+type StudioLocalStorage = Pick<Storage, 'getItem' | 'setItem'>;
+/** Parse the durable provider-parameter map, dropping malformed entries rather than failing the form. */
+export declare function parseStudioProviderParamsJson(raw: string | null): StudioProviderOutputParamsMap;
+export declare function readStudioProviderParams(storage?: StudioLocalStorage | undefined): StudioProviderOutputParamsMap;
+export declare function writeStudioProviderParams(map: StudioProviderOutputParamsMap, storage?: StudioLocalStorage | undefined): void;
+/** Remember one target's current output parameters without mutating the persisted map. */
+export declare function rememberStudioProviderParams(map: StudioProviderOutputParamsMap, key: string, params: StudioProviderOutputParams): StudioProviderOutputParamsMap;
+/** Default output values for a profile, matching the reset `applyProvider` used before per-provider memory. */
+export declare function studioProviderDefaultParams(profile: StudioProviderProfile): StudioProviderOutputParams;
+/**
+ * Restore a remembered entry for a profile, reconciling every field against the
+ * profile's current options. A watermark is meaningful only for a confirmed capability.
+ */
+export declare function restoreStudioProviderParams(profile: StudioProviderProfile, remembered: StudioProviderOutputParams | undefined): StudioProviderOutputParams;
+/** Provider rows visible in the single-model picker and whether the show-all control is meaningful. */
+export declare function resolveStudioProviderPicker(profiles: readonly StudioProviderProfile[], selectedKey: string, showAll: boolean, mode?: 'generate' | 'edit'): {
+    options: StudioProviderProfile[];
+    showFilter: boolean;
+};
 /** How a config response may touch the form. `keep` leaves parameters as they are. */
 export type StudioConfigFormAction = {
     kind: 'keep';
@@ -226,3 +284,4 @@ export declare function autoSaveStudioResult<T extends {
     error?: string;
     saved: boolean;
 }>;
+export {};

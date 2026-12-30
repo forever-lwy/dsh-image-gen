@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { editComfyUIImage, generateComfyUIImage } from '../src/comfyui.js'
-import { comfyUIRequestedSize, comfyUIWorkflowSlots, prepareComfyUIWorkflow, validateComfyUIWorkflowJson } from '../src/comfyui-workflow.js'
+import { COMFYUI_ASPECT_RATIOS, comfyUIRequestedSize, comfyUIWorkflowSlots, inspectVideoWorkflow, prepareComfyUIWorkflow, validateComfyUIWorkflowJson, videoWorkflowStatus } from '../src/comfyui-workflow.js'
 
 const WORKFLOW = JSON.stringify({
   6: {
@@ -45,6 +45,40 @@ function editOptions(overrides: Partial<Parameters<typeof editComfyUIImage>[0]> 
     ...overrides,
   }
 }
+
+describe('ComfyUI video outputs', () => {
+  it.each([
+    ['SaveVideo', { format: 'auto' }, 'video'],
+    ['SaveVideo', { format: 'mp4' }, 'video'],
+    ['VHS_VideoCombine', { format: 'video/h264-mp4', save_output: true }, 'video'],
+    ['VideoCombine', { format: 'video/h264-mp4', save_output: false }, 'no-video'],
+    ['VHS_VideoCombine', { format: 'image/gif' }, 'no-video'],
+    ['SaveVideo', { format: 'webm' }, 'no-video'],
+    ['SaveImage', { filename_prefix: 'SaveVideo' }, 'no-video'],
+    ['PreviewImage', {}, 'no-video'],
+    ['MyMovieWriter', {}, 'custom'],
+  ] as const)('classifies %s with %j', (class_type, inputs, result) => {
+    expect(inspectVideoWorkflow(JSON.stringify({ ...JSON.parse(WORKFLOW), 7: { class_type, inputs } }))).toBe(result)
+  })
+
+  it('requires an output node and permits a preview alongside an MP4', () => {
+    expect(inspectVideoWorkflow(WORKFLOW)).toBe('no-video')
+    expect(inspectVideoWorkflow(EDIT_WORKFLOW)).toBe('image-input')
+    const entry = { name: 'x', json: 'invalid' }
+    expect(videoWorkflowStatus(entry)).toBe('invalid')
+    entry.json = JSON.stringify({ ...JSON.parse(WORKFLOW), 7: { class_type: 'PreviewImage', inputs: {} }, 8: { class_type: 'SaveVideo', inputs: {} } })
+    expect(videoWorkflowStatus(entry)).toBe('video')
+  })
+
+  it('keeps an unknown saver eligible when a preview node is also present', () => {
+    const workflow = {
+      ...JSON.parse(WORKFLOW),
+      7: { class_type: 'PreviewImage', inputs: {} },
+      8: { class_type: 'MyMovieWriter', inputs: {} },
+    }
+    expect(inspectVideoWorkflow(JSON.stringify(workflow))).toBe('custom')
+  })
+})
 
 describe('ComfyUI workflow preparation', () => {
   it('injects prompt text and a numeric seed without mutating the imported JSON', () => {
@@ -113,7 +147,7 @@ describe('ComfyUI workflow preparation', () => {
       6: { class_type: 'CLIPTextEncode', inputs: { text: '{{prompt}}' } },
     })
     expect(() => validateComfyUIWorkflowJson(workflow)).not.toThrow()
-    expect(comfyUIWorkflowSlots(workflow)).toEqual({ images: 2, size: false })
+    expect(comfyUIWorkflowSlots(workflow)).toEqual({ images: 2, size: false, seed: false })
     const prepared = prepareComfyUIWorkflow(workflow, 'p', 1, ['first.png', 'second.png']) as Record<string, { inputs: { image: string } }>
     expect(prepared[1]?.inputs.image).toBe('first.png')
     expect(prepared[2]?.inputs.image).toBe('second.png')
@@ -136,12 +170,23 @@ describe('ComfyUI workflow preparation', () => {
       .toThrow('require edit_image')
   })
 
+  it('reports whether a workflow takes a seed, legacy %seed% included', () => {
+    const withSeed = JSON.stringify({ 3: { class_type: 'KSampler', inputs: { seed: '{{seed}}' } }, 6: { class_type: 'CLIPTextEncode', inputs: { text: '{{prompt}}' } } })
+    const legacy = JSON.stringify({ 3: { class_type: 'KSampler', inputs: { noise_seed: '%seed%' } }, 6: { class_type: 'CLIPTextEncode', inputs: { text: '{{prompt}}' } } })
+    const embedded = JSON.stringify({ 6: { class_type: 'CLIPTextEncode', inputs: { text: '{{prompt}} seed={{seed}}' } } })
+    const none = JSON.stringify({ 3: { class_type: 'KSampler', inputs: { seed: 42 } }, 6: { class_type: 'CLIPTextEncode', inputs: { text: '{{prompt}}' } } })
+    expect(comfyUIWorkflowSlots(withSeed).seed).toBe(true)
+    expect(comfyUIWorkflowSlots(legacy).seed).toBe(true)
+    expect(comfyUIWorkflowSlots(embedded).seed).toBe(true)
+    expect(comfyUIWorkflowSlots(none).seed).toBe(false)
+  })
+
   it('injects width and height as numbers, defaulting to 1024 (#97)', () => {
     const workflow = JSON.stringify({
       5: { class_type: 'EmptyLatentImage', inputs: { width: '{{width}}', height: '{{height}}', batch_size: 1 } },
       6: { class_type: 'CLIPTextEncode', inputs: { text: '{{prompt}} at {{width}}x{{height}}' } },
     })
-    expect(comfyUIWorkflowSlots(workflow)).toEqual({ images: 0, size: true })
+    expect(comfyUIWorkflowSlots(workflow)).toEqual({ images: 0, size: true, seed: false })
     const sized = prepareComfyUIWorkflow(workflow, 'p', 1, undefined, { width: 1344, height: 768 }) as Record<string, { inputs: Record<string, unknown> }>
     expect(sized[5]?.inputs).toEqual({ width: 1344, height: 768, batch_size: 1 })
     expect(sized[6]?.inputs.text).toBe('p at 1344x768')
@@ -338,5 +383,35 @@ describe('ComfyUI image editing', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })))
 
     await expect(editComfyUIImage(editOptions())).rejects.toThrow('returned no name')
+  })
+})
+
+describe('ComfyUI fixed seeds and ratio buckets', () => {
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  function seedFetchMock(): ReturnType<typeof vi.fn> {
+    return vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ prompt_id: 'job-seed' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        'job-seed': {
+          status: { status_str: 'success', completed: true },
+          outputs: { save: { images: [{ filename: 'seed.png', subfolder: '', type: 'output' }] } },
+        },
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(new Uint8Array([7, 8, 9]), { status: 200, headers: { 'content-type': 'image/png' } }))
+  }
+
+  it('injects a caller-supplied seed so a result can be re-run', async () => {
+    const fetchMock = seedFetchMock()
+    vi.stubGlobal('fetch', fetchMock)
+    const result = await generateComfyUIImage(options({ seed: 987654321 }))
+    expect(result.seed).toBe(987654321)
+    const submitted = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)).prompt
+    expect(submitted[6].inputs.seed).toBe(987654321)
+  })
+
+  it('lists every ratio that has a pixel bucket', () => {
+    expect(COMFYUI_ASPECT_RATIOS).toEqual(['1:1', '4:3', '3:4', '3:2', '2:3', '5:4', '4:5', '16:9', '9:16', '21:9'])
+    for (const ratio of COMFYUI_ASPECT_RATIOS) expect(comfyUIRequestedSize(undefined, ratio)).toBeDefined()
   })
 })

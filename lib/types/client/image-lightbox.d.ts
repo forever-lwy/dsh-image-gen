@@ -22,6 +22,7 @@ type ViewerProps = {
     onClose(): void;
     children: ReactNode;
 };
+export declare const ViewerContext: import("react").Context<Pick<ViewerProps, "lang" | "onClose">>;
 /** The modal top layer also covers the viewport in webviews that decline native fullscreen. */
 export declare function ImageLightbox({ lang, onClose, children }: ViewerProps): import("react").JSX.Element;
 type Size = {

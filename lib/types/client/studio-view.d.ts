@@ -1,6 +1,6 @@
 import { type FC } from 'react';
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment';
-import { type GalleryItem } from './gallery-store.js';
+import { type VideoAsset } from '../shared.js';
 import type { LocaleService } from './gallery-view.js';
 export interface StudioReferenceItem {
     id: string;
@@ -14,11 +14,8 @@ export interface StudioWorkspaceProps {
     title?: string | undefined;
     sessionIds?: readonly string[] | undefined;
 }
-/**
- * The selection after the gallery reloaded: the fresh record of a saved item,
- * null for a saved item that was deleted, and an unsaved result unchanged.
- */
-export declare function keepSelection(current: GalleryItem, next: readonly GalleryItem[], previousIds: ReadonlySet<string> | undefined): GalleryItem | null;
+/** Determine whether a studio error message is actionable in plugin settings (missing key, login, base URL, or workflow). */
+export declare function isSettingsActionableError(message: string): boolean;
 export declare const StudioView: FC<{
     locale?: LocaleService | undefined;
     /** Host credential-change notifier; re-reads provider sign-in state silently. */
@@ -29,11 +26,13 @@ export declare const StudioView: FC<{
     initialPrompt?: string | undefined;
     /** Reference image applied once on arrival (e.g. an inspiration card used as 图生图 input). */
     initialReference?: File | undefined;
+    /** Ordered reference images applied once on arrival (e.g. a character recipe). */
+    initialReferences?: File[] | undefined;
+    /** Unique session key isolating dual-mounted surfaces (main tab vs sidebar). */
+    sessionKey?: string | undefined;
     /**
-     * Canvas surface opened first: 'preview' (single-image viewer, the default)
-     * or 'infinite' (the tldraw editor). The right-sidebar variant opens the
-     * infinite canvas directly - mirroring chat-generated images while the
-     * native conversation runs beside it is the point of the split.
+     * Canvas surface rendered by this workbench instance: 'preview' (single-image
+     * viewer, the default) or 'infinite' (the React Flow infinite canvas).
      */
     initialCanvasSurface?: 'preview' | 'infinite' | undefined;
     /**
@@ -44,5 +43,11 @@ export declare const StudioView: FC<{
     showInfiniteCanvasHint?: boolean;
     onInitialPromptApplied?(): void;
     onInitialReferenceApplied?(): void;
+    onInitialReferencesApplied?(): void;
     onOpenInspiration?(): void;
+    onOpenSettings?: (() => void) | undefined;
+    onSendToVideo?: ((attachment: ImageAttachmentRef) => void) | undefined;
+    onSendFramesToVideo?: ((attachments: ImageAttachmentRef[]) => void) | undefined;
+    onOpenVideoInStudio?: ((asset: VideoAsset) => void) | undefined;
+    onSendToStudioEdit?: ((file: File) => void) | undefined;
 }>;
