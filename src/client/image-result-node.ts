@@ -5,6 +5,8 @@ import { VAULT_KEY_PATTERN } from '../shared.js'
 export const IMAGE_RESULT_NODE_KIND = 'dsh-image-result'
 
 export interface ImageResultPresentation {
+  /** Time of the original tool result, even when an old chat is replayed. */
+  readonly createdAt?: number
   /**
    * The stored raster attachment. Absent for an SVG result, which the
    * attachment layer cannot store and which travels as `svg` markup instead.
@@ -34,13 +36,49 @@ export function isRasterResult(result: ImageResultPresentation): result is Raste
   return result.attachment !== undefined
 }
 
+export interface BatchFailure { index: number; prompt: string }
+
+/** Accept only complete, unambiguous positions from an ordered batch. */
+export function batchFailures(meta: unknown): BatchFailure[] {
+  const batch = record(meta)
+  if (batch?.kind !== 'dsh-image-gen-batch' || !Array.isArray(batch.images) || !Array.isArray(batch.failures)) return []
+  const total = batch.images.length + batch.failures.length
+  if (total > 10 || batch.images.some(item => !imageResultFromMeta(item))) return []
+  const items: BatchFailure[] = []
+  for (const item of batch.failures) {
+    const f = record(item)
+    if (typeof f?.index !== 'number' || !Number.isInteger(f.index) || f.index < 0 || f.index >= total
+      || items.some(prev => prev.index === f.index) || typeof f.prompt !== 'string' || !f.prompt.trim()) return []
+    items.push({ index: f.index, prompt: f.prompt })
+  }
+  return items.sort((a, b) => a.index - b.index)
+}
+
+function failuresForEvent(event: EventLike, images: readonly ImageResultPresentation[]): BatchFailure[] {
+  if (event.type === 'tool/result') return batchFailures(event.data.meta)
+  if (event.type !== 'tool/ptc-dispatch' || event.data.name !== 'generate_images') return []
+  // PTC drops metadata. Infer gaps only when each successful prompt has one exact match.
+  const prompts = record(event.data.arguments)?.prompts
+  if (!Array.isArray(prompts) || prompts.length > 10 || prompts.length <= images.length
+    || prompts.some(p => typeof p !== 'string' || !p.trim()) || new Set(prompts).size !== prompts.length) return []
+  let next = 0
+  const failures: BatchFailure[] = []
+  prompts.forEach((prompt, index) => {
+    if (images[next]?.prompt === prompt) next++
+    else failures.push({ index, prompt })
+  })
+  return next === images.length ? failures : []
+}
+
 interface ImageResultState {
+  readonly failures: readonly BatchFailure[]
   /** Owning conversation turn; PTC (run_code) sub-call results carry no turn. */
   readonly turn?: number
   readonly results: readonly (ImageResultPresentation & { readonly seq: number })[]
 }
 
 interface EventLike {
+  readonly time?: number
   readonly type: string
   readonly seq: number
   readonly data: Record<string, unknown>
@@ -59,7 +97,7 @@ interface ContextLike<State> {
   readonly state?: State
 }
 
-interface ConversationNodeDefinitionLike<State> {
+export interface ConversationNodeDefinitionLike<State> {
   readonly kind: string
   readonly target: 'chat'
   match(event: EventLike): { id: string; role: 'start' | 'update' } | null
@@ -68,56 +106,54 @@ interface ConversationNodeDefinitionLike<State> {
   buildViewNode(context: ContextLike<State>): Record<string, unknown> | null
 }
 
-/** Default definition for the successful images from each Tool invocation. */
+function timedResult(result: ImageResultPresentation, { time, seq }: EventLike) {
+  return { ...result, seq, ...(time && time > 0 && Number.isFinite(time) ? { createdAt: time } : {}) }
+}
+
+/** Default definition for successful images produced in one conversation turn. */
 export const imageResultDefinition: ConversationNodeDefinitionLike<ImageResultState> =
   createImageResultDefinition()
 
-/**
- * Give each image Tool result its own Chat row at the event that produced it.
- * PTC (run_code) sub-calls already have their own stable sub-call identity.
- */
+/** Group image results from one turn so repeated single-image calls still form one collection. */
 export function createImageResultDefinition(): ConversationNodeDefinitionLike<ImageResultState> {
   return {
     kind: IMAGE_RESULT_NODE_KIND,
     target: 'chat',
     match: (event) => {
-      // PTC (run_code) sub-calls carry neither a turn nor presentationMeta.
-      // A successful dispatch of our image tools becomes its own node keyed
-      // by the sub-call (#38).
+      if (imageResultsForEvent(event).length === 0) return null
+      const turn = eventTurn(event)
+      let id = `result:${event.seq}`
       if (event.type === 'tool/ptc-dispatch') {
-        const subCallId = event.data.subCallId
-        if (typeof subCallId !== 'string' || subCallId === '') return null
-        return imageResultsFromPtcDispatch(event).length === 0
-          ? null
-          : { id: `ptc:${subCallId}`, role: 'start' }
+        const { rootCallId, parentCallId, subCallId } = event.data
+        if (typeof subCallId !== 'string' || !subCallId.trim()) return null
+        // Turn-less run_code events share a root, even for nested sub-calls.
+        // Old logs may provide only a parent or a single dispatch identity.
+        if (typeof rootCallId === 'string' && rootCallId.trim()) id = `ptc:root:${rootCallId}`
+        else if (typeof parentCallId === 'string' && parentCallId.trim()) id = `ptc:parent:${parentCallId}`
+        else id = `ptc:${subCallId}`
       }
-      if (event.type === 'tool/result'
-        && eventTurn(event) !== undefined
-        && imageResultsFromMeta(event.data.meta).length > 0) {
-        return { id: `result:${event.seq}`, role: 'start' }
-      }
-      return null
+      return { id: turn === undefined ? id : `turn:${turn}`, role: 'start' }
     },
     start: (_context, match) => {
-      if (match.event.type === 'tool/ptc-dispatch') {
-        const results = imageResultsFromPtcDispatch(match.event)
-        if (results.length === 0) throw new Error('dsh-image-result start requires a plugin image dispatch')
-        return { results: results.map(result => ({ ...result, seq: match.event.seq })) }
-      }
+      const results = imageResultsForEvent(match.event)
       const turn = eventTurn(match.event)
-      const results = match.event.type === 'tool/result'
-        ? imageResultsFromMeta(match.event.data.meta)
-        : []
-      if (turn === undefined || results.length === 0) {
+      if (results.length === 0) {
         throw new Error('dsh-image-result start requires an image Tool result')
       }
-      return { turn, results: results.map(result => ({ ...result, seq: match.event.seq })) }
+      return { ...(turn === undefined ? {} : { turn }), results: results.map(result => timedResult(result, match.event)),
+        failures: failuresForEvent(match.event, results) }
     },
     update: (context, match) => {
-      if (match.event.type !== 'tool/ptc-dispatch') return context.state
-      // Defensive merge: a re-dispatch of the same sub-call must not duplicate.
-      return imageResultsFromPtcDispatch(match.event).reduce(
-        (state, result) => appendResult(state, result, match.event.seq), context.state,
+      const results = imageResultsForEvent(match.event)
+      const failures = failuresForEvent(match.event, results)
+      if (failures.length && !context.state.results.some(r => r.seq === match.event.seq)) {
+        const previous = context.state.failures ?? []
+        const offset = context.state.results.length + previous.length
+        return { ...context.state, results: [...context.state.results, ...results.map(r => timedResult(r, match.event))],
+          failures: [...previous, ...failures.map(f => ({ ...f, index: f.index + offset }))] }
+      }
+      return results.reduce(
+        (state, result) => appendResult(state, result, match.event), context.state,
       )
     },
     buildViewNode: (context) => {
@@ -139,11 +175,18 @@ export function createImageResultDefinition(): ConversationNodeDefinitionLike<Im
         visibility: 'visible',
         data: {
           ...(state.turn !== undefined ? { turn: state.turn } : {}),
+          ...(state.failures?.length ? { failures: state.failures } : {}),
           results: state.results.map(({ seq: _seq, ...result }) => result),
         },
       }
     },
   }
+}
+
+function imageResultsForEvent(event: EventLike): readonly ImageResultPresentation[] {
+  if (event.type === 'tool/ptc-dispatch') return imageResultsFromPtcDispatch(event)
+  if (event.type === 'tool/result') return imageResultsFromMeta(event.data.meta)
+  return []
 }
 
 /**
@@ -159,13 +202,13 @@ export function resultIdentity(result: ImageResultPresentation): string {
 function appendResult(
   state: ImageResultState,
   result: ImageResultPresentation,
-  seq: number,
+  event: EventLike,
 ): ImageResultState {
   const identity = resultIdentity(result)
   if (state.results.some(candidate => resultIdentity(candidate) === identity)) {
     return state
   }
-  return { ...state, results: [...state.results, { ...result, seq }] }
+  return { ...state, results: [...state.results, timedResult(result, event)] }
 }
 
 /** Parse the plugin-owned durable presentation metadata from a Tool result event. */

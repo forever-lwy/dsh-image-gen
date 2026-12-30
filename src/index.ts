@@ -1,19 +1,21 @@
 /** Multi-provider image-generation Bundle for DeepSeek Harness. */
 import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
-import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
+import type { ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { SettingsForms } from '@deepseek-ai/dsh-settings'
 import { defineTool, type ToolResult } from '@deepseek-ai/dsh-tools'
-import { Config, migrateOpenAICompatConfig, resolveProvider, selectComfyUIWorkflow, withOpenAICompatChannel, withProviderOverrides, type AspectRatio, type ImageSize } from './config.js'
+import { Config, mediaFolder, migrateOpenAICompatConfig, resolveProvider, selectComfyUIWorkflow, withOpenAICompatChannel, withProviderOverrides, type AspectRatio, type ImageSize } from './config.js'
 import { providerTransport } from './provider-transport.js'
 import { withGenerationTimeout } from './generation-timeout.js'
 import { requireApiKey, resolveApiKey } from './credentials.js'
 import { CanvasMirror } from './canvas-state.js'
+import { CanvasMutationQueue } from './canvas-mutations.js'
+import { serveCanvasMutations } from './canvas-mutations-route.js'
 import { serveCanvasState } from './canvas-state-route.js'
 import { serveCanvasAsset } from './canvas-asset-route.js'
-import { CANVAS_ASSET_ROUTE } from './shared.js'
+import { CANVAS_ASSET_ROUTE, CANVAS_MUTATIONS_ROUTE } from './shared.js'
 import { registerCanvasTools, resolveCanvasSelectionReferences } from './canvas-tools.js'
 import { editComfyUIImage, generateComfyUIImage } from './comfyui.js'
 import { assertImageCount, comfyUIRequestedSize, comfyUIWorkflowSlots, COMFYUI_DEFAULT_SIZE, type ComfyUISize } from './comfyui-workflow.js'
@@ -26,29 +28,40 @@ import { serveZipCancel, serveZipProgress } from './zip-progress.js'
 import { serveStorageStats } from './storage-stats.js'
 import { serveVault, serveVaultDelete, serveVaultRefs } from './vault-route.js'
 import { readOriginal, vaultConfigOf, type SavedOriginal } from './vault-store.js'
-import { keepGifOriginal, saveImportedOriginal } from './vault-registry.js'
-import { galleryImageTarget, servePreview, serveThumb } from './thumb-route.js'
+import { keepGeneratedOriginal, saveImportedOriginal } from './vault-registry.js'
+import { hostImageRequestTarget, servePreview, serveThumb } from './thumb-route.js'
 import { durableAttachmentsRoot, pruneRequestImageCache, resolveRequestImageCacheDir } from './request-cache.js'
 import { editOpenAICompatibleImage, generateOpenAICompatibleImage } from './openai-compatible.js'
 import { type ResolvedReferenceImage, resolveReferenceImages } from './reference-image.js'
 import { decomposeSeedreamLayers, type LayerResult } from './seedream-layers.js'
 import { editSeedreamImage } from './seedream.js'
 import { generateSubscriptionImage, registerSubscriptionRoutes, subscriptionToolParameters, SubscriptionManager } from './subscription.js'
-import { CANVAS_STATE_ROUTE, DEFAULT_CLOUD_TIMEOUT_MS, IMAGE_GENERATION_NAMESPACE, cloudTimeoutFor, IMAGE_PROVIDERS, IMPORT_ROUTE, INSPIRATION_ROUTE, PREVIEW_ROUTE, STORAGE_STATS_ROUTE, STUDIO_ROUTE, TEST_CONNECTION_ROUTE, THUMB_ROUTE, VAULT_DELETE_ROUTE, VAULT_REFS_ROUTE, VAULT_ROUTE, ZIP_CANCEL_ROUTE, ZIP_PROGRESS_ROUTE, ZIP_ROUTE, mergeComfyUIPrompt, resolveOpenAICompatChannel, type ImageProvider } from './shared.js'
+import { CANVAS_STATE_ROUTE, DEFAULT_CLOUD_TIMEOUT_MS, GALLERY_ROUTE, IMAGE_GENERATION_NAMESPACE, cloudTimeoutFor, IMAGE_PROVIDERS, IMPORT_ROUTE, INSPIRATION_ROUTE, PREVIEW_ROUTE, STORAGE_STATS_ROUTE, STUDIO_MAX_REFERENCES, STUDIO_ROUTE, TEST_CONNECTION_ROUTE, THUMB_ROUTE, VAULT_DELETE_ROUTE, VAULT_REFS_ROUTE, VAULT_ROUTE, VIDEO_CREDENTIAL_COPY_ROUTE, VIDEO_ROUTE, VIDEO_STUDIO_ROUTE, ZIP_CANCEL_ROUTE, ZIP_PROGRESS_ROUTE, ZIP_ROUTE, isOfficialImageProvider, mergeComfyUIPrompt, resolveCompatModelSelection, resolveOfficialModelSelection, resolveOpenAICompatChannel, type ImageProvider } from './shared.js'
 import { createInspirationRoute } from './inspiration-route.js'
 import { BUNDLED_INSPIRATION_CATALOG, searchInspirationCases } from './inspiration.js'
 import { channelPollsTask, channelSelectsGif, chatToolSize, generateFromStudio, describeStudio } from './studio.js'
-import { serveStudio } from './studio-route.js'
+import { serveStudio, type StudioRouteDeps } from './studio-route.js'
+import { comfyUIStudioOnline, comfyUIStudioTimeoutMs } from './studio-comfyui.js'
 import { serveTestConnection } from './test-route.js'
 import { describeSettingsHealth, serveSettingsHealth } from './settings-health.js'
-import { SETTINGS_HEALTH_ROUTE, type SettingsHealth } from './shared.js'
-import { deleteImageFromWorkspace, getDshWorkspaceRoots, getDshWorkspacesFull, saveImageToWorkspace } from './workspace-save.js'
+import { SETTINGS_HEALTH_ROUTE, CUSTOM_CHANNEL_LIVE_TEST_ROUTE, type SettingsHealth } from './shared.js'
+import { handleCustomChannelLiveTest, registerCustomChannelTool } from './custom-channel-tool.js'
+import { canvasWorkspaceId, deleteImageFromWorkspace, getDshWorkspaceRoots, getDshWorkspacesFull, saveImageToWorkspace } from './workspace-save.js'
 import { xaiToolParameters } from './xai-params.js'
 import { compatRequestQuality, gifRequestFields, officialQualityOptions, outputRequestFields, validateGifFrameSize, validateOfficialSize } from './openai-output.js'
 import { gifFrameDurationMs, readGifInfo } from './gif-info.js'
 import { imageToolContext } from './image-tool-context.js'
 import { CLOUD_CAPABILITIES } from './capabilities.js'
 import { resolveWebAdmission, withWebAdmission, type WebAdmission } from './web-route.js'
+import { registerImageDeliverables, type ImageDeliverableNote } from './deliverables.js'
+import { registerVideoTools } from './video-tools.js'
+import { selectVideoSource, videoKey, videoSources } from './video-sources.js'
+import { durationRange } from './video-plan.js'
+import { createVideoPlans, registerPlanTool } from './video-plans.js'
+import { videoStudioHandler } from './video-studio-route.js'
+import { videoCredentialCopyHandler } from './video-credential-route.js'
+import { readVideoForZip, serveVideo } from './video-store.js'
+import { galleryRoute } from './gallery-route.js'
 
 export { Config } from './config.js'
 export { IMAGE_ROUTE, DELETE_ROUTE, SAVE_WORKSPACE_ROUTE, imageAttachmentFromMeta } from './image-route.js'
@@ -56,7 +69,7 @@ export { IMPORT_ROUTE } from './shared.js'
 export { STUDIO_ROUTE } from './shared.js'
 export { INSPIRATION_ROUTE } from './shared.js'
 export { TEST_CONNECTION_ROUTE } from './shared.js'
-export { CANVAS_STATE_ROUTE } from './shared.js'
+export { CANVAS_STATE_ROUTE, CANVAS_MUTATIONS_ROUTE } from './shared.js'
 
 export const name = 'dsh-image-gen'
 export const inject = ['tools', 'attachments', 'credentials']
@@ -78,7 +91,7 @@ interface GeneratedValue {
   seed?: number
   /** Frame facts read from an animated GIF result; absent for still images. */
   animation?: { frames: number; frameDurationMs: number; durationMs: number }
-  /** Raw GIF bytes kept in the vault when the attachment layer normalized the animation away. */
+  /** Raw bytes kept in the vault when the attachment layer normalized away animation or an explicitly requested format. */
   original?: SavedOriginal
   /** Full SVG markup returned by `output_format: 'svg'`; the raster attachment is absent. */
   svg?: string
@@ -104,7 +117,9 @@ function comfyUIFrame(workflowName: string, slots: { size: boolean }, args: { si
   return { size: comfyUIRequestedSize(args.size, args.aspect_ratio) ?? { ...COMFYUI_DEFAULT_SIZE } }
 }
 
-const dashScopeRatios = CLOUD_CAPABILITIES.dashscope.ratioOptions.map(option => option.value)
+// Studio can send custom pixel presets. Keep the narrower chat aspect_ratio contract.
+const dashScopeRatios = ['1:1', '3:2', '2:3', '4:3', '3:4', '16:9', '9:16']
+const aspectRatioDescription = `Optional output aspect ratio for Google Gemini, xAI Grok, subscription channels, and ComfyUI workflows with {{width}}/{{height}} placeholders (about one megapixel). For DashScope, ratios (${dashScopeRatios.join(', ')}) map to 1K-tier pixel dimensions; use size instead for explicit dimensions.`
 
 function dashScopeChatSize(args: { size?: string; aspect_ratio?: string }, fallbackSize: string): string {
   if (args.size !== undefined) return args.size
@@ -223,7 +238,7 @@ const gifToolParameters = {
 /** The same GIF parameters on edit_image, which animates the reference images. */
 const editGifToolParameters = {
   ...gifToolParameters,
-  output_format: { type: 'string', enum: ['png', 'gif'], description: 'Omit or use png for a still. gif: animate the reference images (openai/openai-compat only); leave size unset unless asked. If the relay rejects the edit or returns a still image, tell the user instead of retrying.' },
+  output_format: { type: 'string', enum: ['png', 'gif'], description: 'Omit or use png for a still. gif: animate reference images on openai, openai-compat or chatgpt-sub. Omit size by default and also aspect_ratio on chatgpt-sub. Report relay failures or still results without retrying.' },
 } as const
 
 /** Output schema node for GeneratedValue.animation; every object node must state additionalProperties. */
@@ -256,7 +271,21 @@ function providerOverrideOf(value: unknown): ImageProvider | undefined {
 function configForToolCall(config: Config, provider: ImageProvider | undefined, channel: string | undefined): Config {
   const selected = provider ?? config.provider ?? 'google'
   if (channel !== undefined && selected !== 'openai-compat') throw new Error('The channel argument is only supported with provider=openai-compat.')
-  return selected === 'openai-compat' ? withOpenAICompatChannel(config, channel) : config
+  if (selected !== 'openai-compat') return config
+  const relay = withOpenAICompatChannel(config, channel)
+  const selection = resolveCompatModelSelection(relay.openaiCompatModel, relay.openaiCompatModels, relay.openaiCompatExcludedModels)
+  // An empty selection asks the relay for its server default. Clear a stale excluded id before applying overrides.
+  return { ...relay, openaiCompatModel: selection.model }
+}
+
+/** The saved default for a tool call that omits `model`; explicit overrides bypass exclusions. */
+function effectiveToolModel(config: Config, provider: ImageProvider): string | undefined {
+  if (!isOfficialImageProvider(provider)) return undefined
+  const model = resolveOfficialModelSelection(config, provider).model
+  if (model.length === 0) {
+    throw new Error(`No usable ${provider} image model is configured. Add or enable one in the Image Generation plugin settings.`)
+  }
+  return model
 }
 
 export function apply(ctx: Context, config: Config = {}): void {
@@ -278,10 +307,18 @@ export function apply(ctx: Context, config: Config = {}): void {
   // rewritten, so both rows coexist after any upgrade.
   const current: () => Config = () => migrateOpenAICompatConfig(plainConfig(config))
   const knownWorkspaceRoots = new Set<string>()
+  const allowedWorkspaceRoots = async () => {
+    const discovered = await getDshWorkspaceRoots(ctx)
+    return new Set([...knownWorkspaceRoots, ...discovered, process.cwd()])
+  }
+  const deliverables = registerImageDeliverables(ctx, ctx.logger)
   // Host-side mirror of the workbench infinite canvas: fed by the canvas-state
   // route, read by the canvas tools, the edit_image canvas_selection source,
   // and the system-prompt context. Session-scratch, never persisted.
   const canvasMirror = new CanvasMirror()
+  // Host-to-browser mutation queue for Agent canvas orchestration. Also
+  // session-scratch: pending batches drop immediately on client disconnect.
+  const canvasMutations = new CanvasMutationQueue()
   // Subscription image accounts: login flows, blob storage, refresh, and the
   // vendor wire calls. One instance per application; tokens stay host-side.
   const subscriptionManager = new SubscriptionManager(ctx, provider => providerTransport(current().providerProxies, provider)?.fetch ?? fetch)
@@ -296,7 +333,8 @@ export function apply(ctx: Context, config: Config = {}): void {
     const revision = ++imageContextRevision
     const config = current()
     try {
-      const description = await describeStudio(ctx, config, subscriptionManager)
+      // The prompt context keeps listing API-key and subscription channels only; no ComfyUI probe here.
+      const description = await describeStudio(ctx, config, subscriptionManager, { comfyui: false })
       const providers = description.providers.filter(profile => profile.configured).map(profile => profile.provider === 'openai-compat' && profile.channel !== undefined
         ? `${profile.provider} (channel: ${profile.channel})`
         : profile.provider)
@@ -345,6 +383,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     }
   }, 'dsh-image-gen: request image cache upkeep')
   let webAdmission: WebAdmission | undefined
+  let hasVideoPlanner = false
   const getWebAdmission = () => resolveWebAdmission(webAdmission, current().requireHostAdmission === true)
   ctx.inject(['connection'], (connectionCtx: Context) => {
     // Modern WebServer routes supply an admitted Peer. Only the legacy
@@ -364,14 +403,37 @@ export function apply(ctx: Context, config: Config = {}): void {
   ctx.inject(['webServer'], (webCtx: Context) => {
     const register = (route: WebRoute) => webCtx.webServer.register(withWebAdmission(route, getWebAdmission))
     registerSubscriptionRoutes(webCtx, subscriptionManager, getWebAdmission)
+    const plans = createVideoPlans(webCtx, current)
+    registerPlanTool(webCtx, current, plans)
+    hasVideoPlanner = true
+    webCtx.effect(() => () => { hasVideoPlanner = false }, 'dsh-image-gen: video planning')
+    const videoStudio = videoStudioHandler(webCtx, current, plans)
+    webCtx.effect(() => register({
+      kind: 'exact', path: VIDEO_STUDIO_ROUTE, handler: videoStudio,
+    }), 'dsh-image-gen: video studio route')
+    webCtx.effect(() => register({
+      kind: 'exact', path: VIDEO_CREDENTIAL_COPY_ROUTE, handler: videoCredentialCopyHandler(webCtx),
+    }), 'dsh-image-gen: video credential copy route')
+    webCtx.effect(() => register({
+      kind: 'exact', path: VIDEO_ROUTE,
+      handler: (req, res) => serveVideo(webCtx, req, res),
+    }), 'dsh-image-gen: video route')
     webCtx.effect(() => register({
       kind: 'exact', path: SETTINGS_HEALTH_ROUTE,
       handler: (req, res) => serveSettingsHealth(req, res, settingsHealth()),
     }), 'dsh-image-gen: settings health')
     webCtx.effect(() => register({
+      kind: 'exact', path: CUSTOM_CHANNEL_LIVE_TEST_ROUTE,
+      handler: (req, res) => handleCustomChannelLiveTest(webCtx, current, req, res),
+    }), 'dsh-image-gen: custom channel live test route')
+    webCtx.effect(() => register({
       kind: 'exact', path: IMAGE_ROUTE,
       handler: (req, res) => serveImage(req, res, { readImage: ref => ctx.attachments.readImage(ref) }),
     }), 'dsh-image-gen: image route')
+    webCtx.effect(() => register({
+      kind: 'exact', path: GALLERY_ROUTE,
+      handler: galleryRoute(),
+    }), 'dsh-image-gen: gallery route')
     webCtx.effect(() => register({
       kind: 'exact', path: THUMB_ROUTE,
       handler: (req, res) => serveThumb(req, res, {
@@ -393,7 +455,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         // Warm the 320 px gallery tile while the import response is still fresh,
         // so the first gallery scroll hits the on-disk request-image cache.
         warmThumbnail: ref => {
-          void ctx.attachments.readImageRequest(ref, galleryImageTarget()).catch(() => undefined)
+          void ctx.attachments.readImageRequest(ref, hostImageRequestTarget(320, 320, 96 * 1024)).catch(() => undefined)
         },
         saveOriginal: input => saveImportedOriginal(vaultConfig(), input, typeof req.headers['x-dsh-vault-profile'] === 'string' ? req.headers['x-dsh-vault-profile'] : undefined),
       }),
@@ -401,6 +463,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     webCtx.effect(() => register({
       kind: 'exact', path: ZIP_ROUTE,
       handler: (req, res) => serveZip(req, res, {
+        readVideo: id => readVideoForZip(webCtx, id),
         readImage: ref => ctx.attachments.readImage(ref),
         readVault: (key, mediaType) => readOriginal(vaultConfig(), key, mediaType),
         maxEntries: 2000,
@@ -436,39 +499,34 @@ export function apply(ctx: Context, config: Config = {}): void {
     webCtx.effect(() => register({
       kind: 'exact', path: DELETE_ROUTE,
       handler: (req, res) => serveDelete(req, res, {
-        deleteWorkspaceImage: async filePath => {
-          const discovered = await getDshWorkspaceRoots().catch(() => [])
-          return deleteImageFromWorkspace(filePath, new Set([...knownWorkspaceRoots, ...discovered, process.cwd()]))
-        },
+        deleteWorkspaceImage: async filePath => deleteImageFromWorkspace(filePath, await allowedWorkspaceRoots()),
       }),
     }), 'dsh-image-gen: delete route')
     webCtx.effect(() => register({
       kind: 'exact', path: SAVE_WORKSPACE_ROUTE,
       handler: (req, res) => serveSaveWorkspace(req, res, {
         readImage: ref => ctx.attachments.readImage(ref),
+        readOriginal: (key, mediaType) => readOriginal(vaultConfig(), key, mediaType),
         saveToWorkspace: options => {
           if (options.workspaceRoot) {
             knownWorkspaceRoots.add(options.workspaceRoot)
           }
           return saveImageToWorkspace({
             workspaceRoot: options.workspaceRoot,
-            folder: current().workspaceFolder,
+            folder: mediaFolder(current().workspaceFolder, 'images'),
             attachmentId: options.attachmentId,
             mediaType: options.mediaType,
             data: options.data,
           })
         },
-        getActiveWorkspaceRoot: () => Array.from(knownWorkspaceRoots)[0] || process.cwd(),
-        getAllowedWorkspaceRoots: async () => {
-          const discovered = await getDshWorkspaceRoots().catch(() => [])
-          return new Set([...knownWorkspaceRoots, ...discovered, process.cwd()])
-        },
+        getAllowedWorkspaceRoots: allowedWorkspaceRoots,
         isSaveEnabled: () => current().saveToWorkspace !== false,
       }),
     }), 'dsh-image-gen: save workspace route')
     webCtx.effect(() => register({
       kind: 'exact', path: TEST_CONNECTION_ROUTE,
       handler: (req, res) => serveTestConnection(req, res, {
+        resolveVideoKey: keyRef => videoKey(ctx, { keyRef }),
         resolveKey: (provider, channel) => resolveApiKey(ctx, provider, provider === 'openai-compat' ? resolveOpenAICompatChannel(current(), channel).keyRef : undefined),
         config: () => current(),
         subscriptionManager,
@@ -481,8 +539,17 @@ export function apply(ctx: Context, config: Config = {}): void {
         // Base64 inflates the PNG by ~4/3; the slack covers the JSON envelope.
         maxBodyBytes: Math.ceil(ctx.attachments.imageLimits.maxImageBytes * 1.4) + 256 * 1024,
         maxImageBytes: ctx.attachments.imageLimits.maxImageBytes,
+        onDisconnect: clientInstance => canvasMutations.dropClient(clientInstance),
       }),
     }), 'dsh-image-gen: canvas state route')
+    webCtx.effect(() => register({
+      kind: 'exact', path: CANVAS_MUTATIONS_ROUTE,
+      handler: (req, res) => serveCanvasMutations(req, res, {
+        mirror: canvasMirror,
+        queue: canvasMutations,
+        maxBodyBytes: 128 * 1024,
+      }),
+    }), 'dsh-image-gen: canvas mutations route')
     webCtx.effect(() => register({
       kind: 'exact', path: CANVAS_ASSET_ROUTE,
       handler: (req, res) => serveCanvasAsset(req, res, {
@@ -512,20 +579,56 @@ export function apply(ctx: Context, config: Config = {}): void {
       text: () => imageToolContext(current(), configuredImageProviders),
     }), 'dsh-image-gen: image tool context')
   })
+  ctx.inject(['jobs'], owner => {
+    registerVideoTools(owner, current, () => hasVideoPlanner)
+    owner.inject(['systemPrompt'], scope => {
+      scope.effect(() => scope.systemPrompt.context({
+        name: 'dsh-image-gen:video', order: 61,
+        text: () => {
+          // The host assembles this text for every model request. A broken
+          // video configuration must disable this hint, never the agent turn.
+          try { return videoToolContext(current()) } catch (error) {
+            ctx.logger.warn(`dsh-image-gen: video prompt context unavailable: ${error instanceof Error ? error.message : String(error)}`)
+            return ''
+          }
+        },
+      }), 'dsh-image-gen: video tool context')
+    })
+  })
+  function videoToolContext(config: Config): string {
+    if (!videoSources(config).some(source => source.ready)) return ''
+    let limits = 'Clip limits unknown. Follow model defaults for unspecified durations.'
+    try {
+      const source = selectVideoSource(config)
+      const r = durationRange(source.provider, source.model)
+      if (r.known) limits = `Selected video model accepts ${r.min}–${r.max} seconds per clip, step ${r.step}.`
+    } catch { /* The tool will ask the user to choose the channel. */ }
+    return limits + ' For an explicit single video request that fits, use generate_video then video_result once. Do not split it by default. Omit provider, channel and model unless named. '
+      + 'To animate a chat picture use generate_video first_frame_index (1 for the first distinct image in conversation order, -1 for the latest distinct image). Never search code, run commands or inspect files to obtain image metadata. If the picture is ambiguous or unavailable, ask the user to select it in chat. '
+      + (hasVideoPlanner
+        ? 'For previews, long videos or multiple scenes, first use plan_video(action=save) with the fewest suitable shots, preserving the requested total_seconds. Do not assume six seconds. Clips are independently generated, never promise continuous motion. Stop at the plan card. For edits read the current plan_id then save with its revision. Only after the user confirms, use plan_video(action=generate) with the same plan_id and latest revision.'
+        : 'For longer videos use one generate_video call with ordered shots and seconds per shot, then video_result once.')
+      + ' Never resubmit failed paid work or inspect files unless asked.'
+  }
+  registerCustomChannelTool(ctx)
   registerCanvasTools(ctx, canvasMirror, {
     // Materialization hook: canvas action=view persists a screenshot only when the
     // model actually views it. The content-addressed store dedupes repeat
     // views, and dead screenshots never reach the disk.
     persistSelectionImage: image => ctx.attachments.saveImage({ data: image.data, mediaType: image.mediaType, name: 'canvas-selection' }),
+    mutations: canvasMutations,
+    resolveWorkspaceId: async (cwd, sessionId) => canvasWorkspaceId(await getDshWorkspacesFull(ctx), cwd, sessionId),
   })
   ctx.inject(['webServer'], (webCtx: Context) => {
     const register = (route: WebRoute) => webCtx.webServer.register(withWebAdmission(route, getWebAdmission))
+    const canvasJobs: StudioRouteDeps['canvasJobs'] = new Map()
     webCtx.effect(() => register({
       kind: 'exact', path: STUDIO_ROUTE,
       handler: (req, res) => serveStudio(req, res, {
+        canvasJobs,
         describe: async () => {
           const base = await describeStudio(ctx, current(), subscriptionManager)
-          const workspaces = await getDshWorkspacesFull().catch(() => [])
+          const workspaces = await getDshWorkspacesFull(ctx)
           const activeRoot = Array.from(knownWorkspaceRoots)[0] || workspaces[0]?.path || process.cwd()
           return {
             ...base,
@@ -537,13 +640,20 @@ export function apply(ctx: Context, config: Config = {}): void {
           const fallbackRoot = Array.from(knownWorkspaceRoots)[0] || process.cwd()
           return generateFromStudio(ctx, current(), input, signal, fallbackRoot, subscriptionManager)
         },
-        maxBodyBytes: Math.ceil(ctx.attachments.imageLimits.maxImageBytes * 1.4 * 5) + 256 * 1024,
+        comfyUIOnline: () => comfyUIStudioOnline(current()),
+        maxBodyBytes: Math.ceil(ctx.attachments.imageLimits.maxImageBytes * 1.4 * STUDIO_MAX_REFERENCES) + 256 * 1024,
         timeoutMs: current().cloudTimeoutMs ?? DEFAULT_CLOUD_TIMEOUT_MS,
         channelSelectsGif: input => channelSelectsGif(current(), input),
-      channelPollsTask: input => channelPollsTask(current(), input),
+        channelPollsTask: input => channelPollsTask(current(), input),
+        providerTimeoutMs: input => input.provider === 'comfyui' ? comfyUIStudioTimeoutMs(current(), input) : undefined,
       }),
     }), 'dsh-image-gen: studio route')
-    const serveInspiration = createInspirationRoute()
+    const serveInspiration = createInspirationRoute({
+      // Inspiration assets are public web resources. Reuse the configured
+      // OpenAI-compatible relay proxy as the general outbound web route so a
+      // blocked raw/CDN host can be reached without adding another credential.
+      getFetch: () => providerTransport(current().providerProxies, 'openai-compat')?.fetch ?? fetch,
+    })
     webCtx.effect(() => register({
       kind: 'prefix', path: INSPIRATION_ROUTE,
       handler: (req, res) => {
@@ -557,8 +667,11 @@ export function apply(ctx: Context, config: Config = {}): void {
   /** Per-item generation request shared by generate_image and generate_images. */
   const generateSingle = async (rawArgs: SingleGenerationArgs, exec: { agent?: { session: { header: { cwd?: string } } }; signal: AbortSignal }): Promise<GeneratedValue> => {
     const cleaned = cleanImageToolArgs(rawArgs)
-    const requestConfig = configForToolCall(current(), providerOverrideOf(cleaned.provider), cleaned.channel)
-    const active = resolveProvider(withProviderOverrides(requestConfig, providerOverrideOf(cleaned.provider), cleaned.model))
+    const providerOverride = providerOverrideOf(cleaned.provider)
+    const requestConfig = configForToolCall(current(), providerOverride, cleaned.channel)
+    const provider = providerOverride ?? requestConfig.provider ?? 'google'
+    const model = cleaned.model ?? effectiveToolModel(requestConfig, provider)
+    const active = resolveProvider(withProviderOverrides(requestConfig, providerOverride, model))
     const transport = providerTransport(requestConfig.providerProxies, active.provider)
     const args = dropForeignOutputFields(cleaned, active.provider)
     assertGifProvider(args, active.provider)
@@ -580,7 +693,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         signal: exec.signal,
         ...(frame.size === undefined ? {} : { size: frame.size }),
       })
-      const value = await saveGenerated(ctx, generated, active.provider, workflow.name, 'API workflow', current(), exec, knownWorkspaceRoots)
+      const value = await saveGenerated(ctx, generated, active.provider, workflow.name, 'API workflow', current(), exec, knownWorkspaceRoots, undefined, args.prompt, deliverables.note)
       return frame.notice === undefined ? value : { ...value, notice: frame.notice }
     }
     if (active.provider === 'chatgpt-sub' || active.provider === 'grok-sub' || active.provider === 'google-sub') {
@@ -593,7 +706,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         maxBytes: ctx.attachments.imageLimits.maxImageBytes,
         signal: exec.signal,
       })
-      return saveGenerated(ctx, generated, active.provider, active.model, 'subscription', current(), exec, knownWorkspaceRoots)
+      return saveGenerated(ctx, generated, active.provider, active.model, 'subscription', current(), exec, knownWorkspaceRoots, undefined, args.prompt, deliverables.note)
     }
     const runCloud = <T>(operation: (signal: AbortSignal) => Promise<T>, gif = false): Promise<T> =>
       withGenerationTimeout(cloudTimeoutFor(current().cloudTimeoutMs, gif), exec.signal, operation)
@@ -601,18 +714,18 @@ export function apply(ctx: Context, config: Config = {}): void {
     if (active.provider === 'google') {
       const aspectRatio = (args.aspect_ratio ?? active.aspectRatio) as AspectRatio
       const imageSize = (args.image_size ?? active.imageSize) as ImageSize
-      const generated = await runCloud(signal => generateGoogleImage({ transport, apiKey: credential, endpoint: active.endpoint, native: active.native, model: active.model, prompt: args.prompt, aspectRatio, imageSize, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal }))
-      return saveGenerated(ctx, generated, active.provider, active.model, `${aspectRatio}, ${imageSize}`, current(), exec, knownWorkspaceRoots)
+      const generated = await runCloud(signal => generateGoogleImage({ transport, strictImageDownloads: requestConfig.strictImageDownloads === true, apiKey: credential, endpoint: active.endpoint, native: active.native, model: active.model, prompt: args.prompt, aspectRatio, imageSize, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal }))
+      return saveGenerated(ctx, generated, active.provider, active.model, `${aspectRatio}, ${imageSize}`, current(), exec, knownWorkspaceRoots, undefined, args.prompt, deliverables.note)
     }
     if (active.provider === 'dashscope') {
       const size = dashScopeChatSize(args, active.imageSize)
       const generated = await runCloud(signal => generateDashScopeImage({ transport, strictImageDownloads: requestConfig.strictImageDownloads === true, apiKey: credential, endpoint: active.endpoint, model: active.model, prompt: args.prompt, size, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal }))
-      return saveGenerated(ctx, generated, active.provider, active.model, size, current(), exec, knownWorkspaceRoots)
+      return saveGenerated(ctx, generated, active.provider, active.model, size, current(), exec, knownWorkspaceRoots, undefined, args.prompt, deliverables.note)
     }
     if (active.provider === 'xai') {
       const extraBody = xaiToolParameters({ ...(args.aspect_ratio !== undefined ? { aspectRatio: args.aspect_ratio } : {}), ...(args.image_size !== undefined ? { imageSize: args.image_size } : {}), ...(args.size !== undefined ? { size: args.size } : {}) })
       const generated = await runCloud(signal => generateOpenAICompatibleImage({ transport, strictImageDownloads: requestConfig.strictImageDownloads === true, provider: 'xai', apiKey: credential, baseURL: active.baseURL, model: active.model, prompt: args.prompt, extraBody, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal }))
-      return saveGenerated(ctx, generated, active.provider, active.model, extraBody.aspect_ratio ?? 'auto', current(), exec, knownWorkspaceRoots)
+      return saveGenerated(ctx, generated, active.provider, active.model, extraBody.aspect_ratio ?? 'auto', current(), exec, knownWorkspaceRoots, undefined, args.prompt, deliverables.note)
     }
     // GIF fields ride the same extraBody channel as the relay extras, merged
     // after them so a per-call parameter wins over the channel default. A
@@ -649,6 +762,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     // Ark output controls exist only on the Seedream profile; every other
     // provider in this branch ignores them.
     const arkOptions = active.provider === 'seedream' ? active.arkOptions : undefined
+    const requestedMediaType = active.provider === 'seedream' && arkOptions?.outputFormat === 'png' ? 'image/png' as const : undefined
     if (active.provider === 'openai' && size !== undefined) {
       if (gifRequested) validateGifFrameSize(size)
       else validateOfficialSize(active.model, size)
@@ -690,6 +804,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       ...(quality === undefined ? {} : { quality }),
       ...(extraBody === undefined ? {} : { extraBody }),
       ...(arkOptions === undefined ? {} : { arkOptions }),
+      ...(active.provider === 'openai-compat' && active.customProtocol !== undefined ? { customProtocol: active.customProtocol } : {}),
       // The ModelScope async format also switches generation to the task flow (#140).
       ...(asyncTask ? { asyncImages: true } : {}),
       // A polled task can run for minutes, so it gets the long default timeout like a GIF.
@@ -698,7 +813,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     // output_format returns a bitmap, and the card must not claim 'svg'.
     const deliveredSvg = generated.mediaType === 'image/svg+xml'
     const output = deliveredSvg ? 'svg' : size ?? 'auto'
-    const value = await saveGenerated(ctx, generated, active.provider, active.model, quality === undefined ? output : `${output}, quality=${quality}`, current(), exec, knownWorkspaceRoots)
+    const value = await saveGenerated(ctx, generated, active.provider, active.model, quality === undefined ? output : `${output}, quality=${quality}`, current(), exec, knownWorkspaceRoots, requestedMediaType, args.prompt, deliverables.note)
     if (sizeNotice !== undefined) value.notice = value.notice === undefined ? sizeNotice : `${value.notice} ${sizeNotice}`
     if (frameNotice !== undefined) value.notice = value.notice === undefined ? frameNotice : `${value.notice} ${frameNotice}`
     const svgFallback = svgRequested && !deliveredSvg
@@ -766,6 +881,8 @@ export function apply(ctx: Context, config: Config = {}): void {
         return {
           kind: 'dsh-image-gen-batch',
           images: value.images.map(image => imageOutput('Generated').presentationMeta({ prompt: image.prompt }, image)),
+          // Keep original positions without adding raw provider errors to the visible card.
+          ...(value.failures.length ? { failures: value.failures.map(({ index, prompt }) => ({ index, prompt })) } : {}),
         }
       },
     },
@@ -823,11 +940,22 @@ export function apply(ctx: Context, config: Config = {}): void {
     output: imageOutput('Edited'),
     async execute(rawArgs, exec): Promise<GeneratedValue> {
       const cleaned = cleanImageToolArgs(rawArgs)
-      const requestConfig = configForToolCall(current(), providerOverrideOf(cleaned.provider), cleaned.channel)
-      const active = resolveProvider(withProviderOverrides(requestConfig, providerOverrideOf(cleaned.provider), cleaned.model, 'edit'))
+      const providerOverride = providerOverrideOf(cleaned.provider)
+      const requestConfig = configForToolCall(current(), providerOverride, cleaned.channel)
+      const provider = providerOverride ?? requestConfig.provider ?? 'google'
+      const model = cleaned.model ?? effectiveToolModel(requestConfig, provider)
+      const active = resolveProvider(withProviderOverrides(requestConfig, providerOverride, model, 'edit'))
       const transport = providerTransport(requestConfig.providerProxies, active.provider)
+      // Only Codex edits opt in. Capture explicit frame controls before removing
+      // the placeholder fields models also send with ordinary subscription edits.
+      const editGif = active.provider === 'chatgpt-sub' && cleaned.output_format === 'gif'
+        ? gifRequestFields({ outputFormat: cleaned.output_format, frameCount: cleaned.frame_count, frameDurationMs: cleaned.frame_duration_ms })
+        : undefined
       const args = dropForeignOutputFields(cleaned, active.provider)
-      assertGifProvider(args, active.provider)
+      if (!editGif) assertGifProvider(args, active.provider)
+      // Matching size/ratio pairs normally become a preset. Check the actual
+      // frame dimensions before that conversion can hide an invalid size.
+      if (editGif && args.size !== undefined) validateGifFrameSize(args.size)
       if (args.background !== undefined) {
         if (args.background !== 'auto' && args.background !== 'opaque' && args.background !== 'transparent') throw new Error('background must be "auto", "opaque" or "transparent"')
         if (active.provider !== 'openai' && active.provider !== 'openai-compat') throw new Error('background is only supported with provider=openai or openai-compat')
@@ -877,31 +1005,37 @@ export function apply(ctx: Context, config: Config = {}): void {
           signal: exec.signal,
           ...(frame.size === undefined ? {} : { size: frame.size }),
         })
-        const value = await saveGenerated(ctx, generated, active.provider, workflow.name, 'API workflow', current(), exec, knownWorkspaceRoots)
+        const value = await saveGenerated(ctx, generated, active.provider, workflow.name, 'API workflow', current(), exec, knownWorkspaceRoots, undefined, args.prompt, deliverables.note)
         return frame.notice === undefined ? value : { ...value, notice: frame.notice }
       }
 
       if (active.provider === 'chatgpt-sub' || active.provider === 'grok-sub' || active.provider === 'google-sub') {
         if (sourceImages.length === 0) throw new Error('edit_image requires a reference image')
         const subscriptionParams = subscriptionToolParameters(active.provider, { ...(args.size !== undefined ? { size: args.size } : {}), ...(args.aspect_ratio !== undefined ? { aspectRatio: args.aspect_ratio } : {}), ...(args.image_size !== undefined ? { imageSize: args.image_size } : {}) })
+        if (editGif) {
+          // Keep the ratio conflict check above, but send the exact frame size when supplied.
+          if (args.size !== undefined) subscriptionParams.size = args.size
+          else if (subscriptionParams.size !== undefined) validateGifFrameSize(subscriptionParams.size)
+        }
         const generated = await generateSubscriptionImage({
           manager: subscriptionManager,
           provider: active.provider,
           prompt: args.prompt,
           sourceImages,
+          ...(editGif && { editGif }),
           ...subscriptionParams,
           maxBytes: ctx.attachments.imageLimits.maxImageBytes,
           signal: exec.signal,
         })
-        return saveGenerated(ctx, generated, active.provider, active.model, 'subscription edit', current(), exec, knownWorkspaceRoots)
+        return saveGenerated(ctx, generated, active.provider, active.model, 'subscription edit', current(), exec, knownWorkspaceRoots, undefined, args.prompt, deliverables.note)
       }
 
       const credential = await requireApiKey(ctx, active.provider, 'edit_image', active.provider === 'openai-compat' ? resolveOpenAICompatChannel(requestConfig, args.channel).keyRef : undefined)
       if (active.provider === 'google') {
         const aspectRatio = (args.aspect_ratio ?? active.aspectRatio) as AspectRatio
         const imageSize = (args.image_size ?? active.imageSize) as ImageSize
-        const generated = await editGoogleImage({ transport, apiKey: credential, endpoint: active.endpoint, native: active.native, model: active.model, prompt: args.prompt, sourceImages, aspectRatio, imageSize, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal: exec.signal })
-        return saveGenerated(ctx, generated, active.provider, active.model, `${aspectRatio}, ${imageSize}`, current(), exec, knownWorkspaceRoots)
+        const generated = await editGoogleImage({ transport, strictImageDownloads: requestConfig.strictImageDownloads === true, apiKey: credential, endpoint: active.endpoint, native: active.native, model: active.model, prompt: args.prompt, sourceImages, aspectRatio, imageSize, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal: exec.signal })
+        return saveGenerated(ctx, generated, active.provider, active.model, `${aspectRatio}, ${imageSize}`, current(), exec, knownWorkspaceRoots, undefined, args.prompt, deliverables.note)
       }
 
       const size = active.provider === 'dashscope' ? dashScopeChatSize(args, active.imageSize) : args.size ?? active.imageSize
@@ -923,7 +1057,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         const quality = active.provider === 'openai-compat' ? compatRequestQuality(requestConfig, args.quality) : active.provider === 'openai' ? args.quality : undefined
         if (active.provider === 'openai' && quality !== undefined && !officialQualityOptions(active.model).some(option => option.value === quality)) throw new Error('该 OpenAI 模型不支持所选生成质量')
         const xaiExtraBody = active.provider === 'xai' ? xaiToolParameters({ ...(args.aspect_ratio !== undefined ? { aspectRatio: args.aspect_ratio } : {}), ...(args.image_size !== undefined ? { imageSize: args.image_size } : {}), ...(args.size !== undefined ? { size: args.size } : {}) }) : undefined
-        const editRequest = { transport, strictImageDownloads: requestConfig.strictImageDownloads === true, apiKey: credential, baseURL: active.baseURL, model: active.model, prompt: args.prompt, sourceImages, ...(active.provider === 'xai' || editSize === undefined ? {} : { size: editSize }), ...(quality === undefined ? {} : { quality }), maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal: exec.signal, ...(editExtraBody === undefined ? {} : { extraBody: editExtraBody }), ...(active.provider === 'openai-compat' ? { editFormat: active.editFormat, editExtra: active.editExtra, editSizeMode: requestConfig.openaiCompatEditSizeMode ?? 'auto', editResponseFormat: 'auto' as const, onResponseFormatRetry: (status: number) => { ctx.logger.warn('dsh-image-gen: openai-compatible relay rejected response_format=b64_json (' + String(status) + '); retrying without it') } } : active.provider === 'xai' ? { editFormat: 'xaiJson' as const, ...(xaiExtraBody === undefined ? {} : { extraBody: xaiExtraBody }) } : {}) }
+        const editRequest = { transport, strictImageDownloads: requestConfig.strictImageDownloads === true, apiKey: credential, baseURL: active.baseURL, model: active.model, prompt: args.prompt, sourceImages, ...(active.provider === 'xai' || editSize === undefined ? {} : { size: editSize }), ...(quality === undefined ? {} : { quality }), maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal: exec.signal, ...(editExtraBody === undefined ? {} : { extraBody: editExtraBody }), ...(active.provider === 'openai-compat' ? { editFormat: active.editFormat, editExtra: active.editExtra, editSizeMode: requestConfig.openaiCompatEditSizeMode ?? 'auto', ...(active.customProtocol !== undefined ? { customProtocol: active.customProtocol } : {}), editResponseFormat: 'auto' as const, onResponseFormatRetry: (status: number) => { ctx.logger.warn('dsh-image-gen: openai-compatible relay rejected response_format=b64_json (' + String(status) + '); retrying without it') } } : active.provider === 'xai' ? { editFormat: 'xaiJson' as const, ...(xaiExtraBody === undefined ? {} : { extraBody: xaiExtraBody }) } : {}) }
         // ModelScope edits poll for minutes, so the configured cloud timeout
         // must bound them exactly like generation (#143 review). Other edit
         // formats are single synchronous requests and stay unchanged.
@@ -931,15 +1065,30 @@ export function apply(ctx: Context, config: Config = {}): void {
           ? await withGenerationTimeout(cloudTimeoutFor(current().cloudTimeoutMs, true), exec.signal, signal => editOpenAICompatibleImage({ ...editRequest, signal }))
           : await editOpenAICompatibleImage(editRequest)
         const output = editSize ?? 'auto'
-        const value = await saveGenerated(ctx, generated, active.provider, active.model, active.provider === 'xai' ? (xaiExtraBody?.aspect_ratio ?? 'auto') : quality === undefined ? output : `${output}, quality=${quality}`, current(), exec, knownWorkspaceRoots)
+        const value = await saveGenerated(ctx, generated, active.provider, active.model, active.provider === 'xai' ? (xaiExtraBody?.aspect_ratio ?? 'auto') : quality === undefined ? output : `${output}, quality=${quality}`, current(), exec, knownWorkspaceRoots, undefined, args.prompt, deliverables.note)
         return active.provider === 'openai-compat' ? { ...value, channel: resolveOpenAICompatChannel(requestConfig, args.channel).id } : value
       }
       if (active.provider === 'seedream') {
-        const generated = await editSeedreamImage({ transport, strictImageDownloads: requestConfig.strictImageDownloads === true, apiKey: credential, baseURL: active.baseURL, model: active.model, prompt: args.prompt, sourceImages, size, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal: exec.signal, arkOptions: active.arkOptions })
-        return saveGenerated(ctx, generated, active.provider, active.model, size, current(), exec, knownWorkspaceRoots)
+        let transparentBackgroundDropped = false
+        const generated = await editSeedreamImage({
+          transport, strictImageDownloads: requestConfig.strictImageDownloads === true, apiKey: credential, baseURL: active.baseURL,
+          model: active.model, prompt: args.prompt, sourceImages, size, maxBytes: ctx.attachments.imageLimits.maxImageBytes,
+          signal: exec.signal, arkOptions: active.arkOptions,
+          onTransparentBackgroundDropped: () => {
+            transparentBackgroundDropped = true
+            ctx.logger.warn('dsh-image-gen: Seedream rejected the transparent background for these reference images; retrying with an opaque background')
+          },
+        })
+        const requestedMediaType = active.arkOptions.outputFormat === 'png' ? 'image/png' as const : undefined
+        const value = await saveGenerated(ctx, generated, active.provider, active.model, size, current(), exec, knownWorkspaceRoots, requestedMediaType, args.prompt, deliverables.note)
+        if (transparentBackgroundDropped) {
+          const notice = 'Note for the user: Seedream rejected a transparent background for these reference images, so the result has an opaque background.'
+          value.notice = value.notice === undefined ? notice : `${value.notice} ${notice}`
+        }
+        return value
       }
       const generated = await editDashScopeImage({ transport, strictImageDownloads: requestConfig.strictImageDownloads === true, apiKey: credential, endpoint: active.endpoint, model: active.model, prompt: args.prompt, sourceImages, size, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal: exec.signal })
-      return saveGenerated(ctx, generated, active.provider, active.model, size, current(), exec, knownWorkspaceRoots)
+      return saveGenerated(ctx, generated, active.provider, active.model, size, current(), exec, knownWorkspaceRoots, undefined, args.prompt, deliverables.note)
     },
     presentResult: (_args, result) => imagePresentation(result),
   }))
@@ -971,7 +1120,8 @@ export function apply(ctx: Context, config: Config = {}): void {
       const workspaceRoot = exec.agent?.session.header.cwd
       if (!workspaceRoot) throw new Error('请先打开工作区以保存拆分后的图层。')
       const config = current()
-      const active = resolveProvider(withProviderOverrides(config, 'seedream', args.model))
+      const model = args.model ?? effectiveToolModel(config, 'seedream')
+      const active = resolveProvider(withProviderOverrides(config, 'seedream', model))
       if (active.provider !== 'seedream') throw new Error('Seedream configuration unavailable')
       const apiKey = await requireApiKey(ctx, 'seedream', 'decompose_image_layers')
       const maxBytes = ctx.attachments.imageLimits.maxImageBytes
@@ -987,7 +1137,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         source: references[0], model: active.model, baseURL: active.baseURL, apiKey, transport: providerTransport(config.providerProxies, 'seedream'),
         prompt: args.prompt, size: args.size, maxImages: args.max_images, watermark: active.arkOptions.watermark ?? true,
         requestTimeoutMs: cloudTimeoutFor(config.cloudTimeoutMs, true),
-        workspaceRoot, folder: config.workspaceFolder, maxBytes, signal: exec.signal,
+        workspaceRoot, folder: mediaFolder(config.workspaceFolder, 'images'), maxBytes, signal: exec.signal,
         strictImageDownloads: config.strictImageDownloads === true,
       })
     },
@@ -1132,7 +1282,7 @@ function cardNote(value: GeneratedValue): string {
  */
 function originalNote(value: GeneratedValue): string {
   const original = value.original
-  return original === undefined ? '' : ` Original animation (for the result card only): vault ${original.key}, ${String(original.bytes)} bytes, ${original.mediaType}.`
+  return original === undefined || original.mediaType !== 'image/gif' ? '' : ` Original animation (for the result card only): vault ${original.key}, ${String(original.bytes)} bytes, ${original.mediaType}.`
 }
 
 /** Frame facts for a GIF result; a single-frame GIF is a still image and gets none. */
@@ -1160,18 +1310,21 @@ async function saveGenerated(
   config: Config,
   exec: { agent?: { session: { header: { cwd?: string } } }; signal: AbortSignal },
   knownRoots?: Set<string>,
+  requestedMediaType?: ImageMediaType,
+  prompt?: string,
+  deliverableNote?: ImageDeliverableNote,
 ): Promise<GeneratedValue> {
   if (generated.mediaType === 'image/svg+xml') {
     if (generated.data.byteLength > ctx.attachments.imageLimits.maxImageBytes) throw new Error('SVG response exceeds the image byte limit')
-    return saveGeneratedSvg({ ...generated, mediaType: 'image/svg+xml' }, provider, model, output, config, exec)
+    return saveGeneratedSvg({ ...generated, mediaType: 'image/svg+xml' }, provider, model, output, config, exec, prompt, deliverableNote)
   }
   const raster = { ...generated, mediaType: generated.mediaType as ImageAttachmentRef['mediaType'] }
   if (!ctx.attachments.imageLimits.mediaTypes.includes(raster.mediaType)) throw new Error(`This DSH deployment does not accept ${raster.mediaType} generated images`)
   const attachment = await ctx.attachments.saveImage({ data: raster.data, mediaType: raster.mediaType, name: 'generated-image' })
   const animation = animationOf(raster)
   // Kept before the workspace step so a result without a file (or a disabled
-  // workspace) still carries the animation the card plays.
-  const original = await keepGifOriginal(vaultConfigOf(config), raster, attachment, message => { ctx.logger.warn(message) })
+  // workspace) still carries animation or explicitly requested original bytes.
+  const original = await keepGeneratedOriginal(vaultConfigOf(config), raster, attachment, requestedMediaType, message => { ctx.logger.warn(message) })
   const value: GeneratedValue = {
     attachment, provider, model, output,
     ...(typeof generated.seed === 'number' ? { seed: generated.seed } : {}),
@@ -1183,12 +1336,13 @@ async function saveGenerated(
   if (workspaceRoot === undefined) return value
   knownRoots?.add(workspaceRoot)
   try {
-    value.savedTo = await saveImageToWorkspace({ workspaceRoot, folder: config.workspaceFolder, attachmentId: attachment.attachmentId, mediaType: raster.mediaType, data: raster.data, signal: exec.signal })
+    value.savedTo = await saveImageToWorkspace({ workspaceRoot, folder: mediaFolder(config.workspaceFolder, 'images'), attachmentId: attachment.attachmentId, mediaType: raster.mediaType, data: raster.data, signal: exec.signal })
   } catch (error) {
     exec.signal.throwIfAborted()
     ctx.logger.warn(`dsh-image-gen: failed to save image to workspace: ${error instanceof Error ? error.message : String(error)}`)
     value.saveError = error instanceof Error ? error.message : String(error)
   }
+  deliverableNote?.(exec, [value], [prompt])
   return value
 }
 
@@ -1204,6 +1358,8 @@ async function saveGeneratedSvg(
   output: string,
   config: Config,
   exec: { agent?: { session: { header: { cwd?: string } } }; signal: AbortSignal },
+  prompt?: string,
+  deliverableNote?: ImageDeliverableNote,
 ): Promise<GeneratedValue> {
   const value: GeneratedValue = {
     provider, model, output,
@@ -1218,7 +1374,7 @@ async function saveGeneratedSvg(
     // The file name is content-addressed exactly like a raster attachment, so
     // the same drawing always lands on the same .svg path.
     value.savedTo = await saveImageToWorkspace({
-      workspaceRoot, folder: config.workspaceFolder,
+      workspaceRoot, folder: mediaFolder(config.workspaceFolder, 'images'),
       attachmentId: `sha256:${createHash('sha256').update(generated.data).digest('hex')}`,
       mediaType: 'image/svg+xml', data: generated.data, signal: exec.signal,
     })
@@ -1226,6 +1382,7 @@ async function saveGeneratedSvg(
     exec.signal.throwIfAborted()
     value.saveError = error instanceof Error ? error.message : String(error)
   }
+  deliverableNote?.(exec, [value], [prompt])
   return value
 }
 

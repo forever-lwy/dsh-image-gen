@@ -12,6 +12,7 @@ type FakeRequest = {
 
 function createFakeIndexedDB() {
   const records = new Map<string, Record<string, unknown>>()
+  const videoRecords = new Map<string, Record<string, unknown>>()
   const tombstoneIds = new Set<string>()
   const state = { openCalls: 0, failOpens: false }
 
@@ -23,14 +24,26 @@ function createFakeIndexedDB() {
     get: (id: string) => {
       const request: FakeRequest = {
         onsuccess: null, onerror: null,
-        result: name === 'gallery_tombstones' ? (tombstoneIds.has(id) ? { id } : undefined) : records.get(id),
+        result: name === 'gallery_tombstones'
+          ? (tombstoneIds.has(id) ? { id } : undefined)
+          : (name === 'gallery_videos' ? videoRecords.get(id) : records.get(id)),
         error: undefined,
       }
       schedule(request)
       return request
     },
     put: (record: Record<string, unknown>) => {
-      records.set(String(record.id), record)
+      if (name === 'gallery_tombstones') tombstoneIds.add(String(record.id))
+      else if (name === 'gallery_videos') videoRecords.set(String(record.id), record)
+      else records.set(String(record.id), record)
+      const request: FakeRequest = { onsuccess: null, onerror: null, result: undefined, error: undefined }
+      schedule(request)
+      return request
+    },
+    delete: (id: string) => {
+      if (name === 'gallery_tombstones') tombstoneIds.delete(id)
+      else if (name === 'gallery_videos') videoRecords.delete(id)
+      else records.delete(id)
       const request: FakeRequest = { onsuccess: null, onerror: null, result: undefined, error: undefined }
       schedule(request)
       return request
@@ -50,10 +63,13 @@ function createFakeIndexedDB() {
       return tx
     },
     onversionchange: null,
+    onclose: null as (() => void) | null,
   }
 
   return {
+    db,
     records,
+    videoRecords,
     tombstoneIds,
     state,
     indexedDB: {
@@ -83,6 +99,29 @@ beforeEach(() => { vi.resetModules() })
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('saveGalleryItem failure signalling', () => {
+  it('mirrors a saved record to the process store without delaying IndexedDB', async () => {
+    const fake = createFakeIndexedDB()
+    vi.stubGlobal('indexedDB', fake.indexedDB)
+    const fetch = vi.fn(async () => new Response('{}', { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+    const store = await loadStore()
+
+    await expect(store.saveGalleryItem(item('mirror-1'))).resolves.toBe(true)
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce())
+    const body = JSON.parse(String(fetch.mock.calls[0]?.[1]?.body)) as { records?: GalleryItem[] }
+    expect(body.records?.[0]).toMatchObject({ id: 'mirror-1', prompt: 'a red panda' })
+  })
+
+  it('corrects a first-view timestamp on replay without moving it forward or losing favorites', async () => {
+    const fake = createFakeIndexedDB()
+    vi.stubGlobal('indexedDB', fake.indexedDB)
+    const { saveGalleryItem } = await loadStore()
+    await saveGalleryItem({ ...item('old'), isFavorite: true, createdAt: 500 })
+    await saveGalleryItem(item('old'))
+    await saveGalleryItem({ ...item('old'), createdAt: 600 })
+    expect(fake.records.get('old')).toMatchObject({ createdAt: 123, isFavorite: true })
+  })
+
   it('honors a deletion written by another tab after this tab cached the tombstones', async () => {
     const fake = createFakeIndexedDB()
     vi.stubGlobal('indexedDB', fake.indexedDB)
@@ -91,6 +130,45 @@ describe('saveGalleryItem failure signalling', () => {
     fake.tombstoneIds.add('deleted-elsewhere')
     await store.saveGalleryItem(item('deleted-elsewhere'))
     expect(fake.records.has('deleted-elsewhere')).toBe(false)
+  })
+  it('applies a process-side deletion tombstone to the local record store', async () => {
+    const fake = createFakeIndexedDB()
+    vi.stubGlobal('indexedDB', fake.indexedDB)
+    const store = await loadStore()
+    await store.saveGalleryItem(item('remote-delete'))
+
+    await store.applyGalleryTombstones(['remote-delete'])
+
+    expect(fake.records.has('remote-delete')).toBe(false)
+    expect(fake.tombstoneIds.has('remote-delete')).toBe(true)
+  })
+
+  it('applies a process-side deletion tombstone to a local video record', async () => {
+    const fake = createFakeIndexedDB()
+    vi.stubGlobal('indexedDB', fake.indexedDB)
+    const store = await loadStore()
+    fake.videoRecords.set('remote-video-delete', { id: 'remote-video-delete', createdAt: 123 })
+
+    await store.applyGalleryTombstones(['remote-video-delete'])
+
+    expect(fake.videoRecords.has('remote-video-delete')).toBe(false)
+    expect(fake.tombstoneIds.has('remote-video-delete')).toBe(true)
+  })
+
+  it('mirrors video deletion IDs so another browser can remove the same video', async () => {
+    const fake = createFakeIndexedDB()
+    vi.stubGlobal('indexedDB', fake.indexedDB)
+    const fetch = vi.fn(async () => new Response('{}', { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+    const store = await loadStore()
+    fake.videoRecords.set('local-video-delete', { id: 'local-video-delete', createdAt: 123 })
+
+    await store.bulkDeleteGalleryItems([], ['local-video-delete'])
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce())
+
+    expect(fake.videoRecords.has('local-video-delete')).toBe(false)
+    const body = JSON.parse(String(fetch.mock.calls[0]?.[1]?.body)) as { deletedIds?: string[] }
+    expect(body.deletedIds).toEqual(['local-video-delete'])
   })
   it('resolves to false when IndexedDB cannot open, instead of swallowing the failure', async () => {
     const fake = createFakeIndexedDB()
@@ -116,6 +194,60 @@ describe('saveGalleryItem failure signalling', () => {
     await expect(store.saveGalleryItem(item('a1'))).resolves.toBe(true)
     expect(fake.state.openCalls).toBe(2)
     expect(fake.records.size).toBe(1)
+  })
+
+  it('retries after open throws before an IDBRequest is returned', async () => {
+    const fake = createFakeIndexedDB()
+    const open = vi.fn(fake.indexedDB.open).mockImplementationOnce(() => {
+      throw new Error('temporary denial')
+    })
+    vi.stubGlobal('indexedDB', { open })
+    const store = await loadStore()
+
+    await expect(store.saveGalleryItem(item('failed'))).resolves.toBe(false)
+    await expect(store.saveGalleryItem(item('retry'))).resolves.toBe(true)
+    expect(open).toHaveBeenCalledTimes(2)
+    expect(fake.records.has('retry')).toBe(true)
+  })
+
+  it('closes a late success after a blocked open and keeps the replacement connection', async () => {
+    const fake = createFakeIndexedDB()
+    const blocked = {
+      result: { close: vi.fn() },
+      error: undefined,
+      onblocked: null as (() => void) | null,
+      onsuccess: null as (() => void) | null,
+      onerror: null,
+    }
+    const open = vi.fn(fake.indexedDB.open).mockImplementationOnce(() => {
+      queueMicrotask(() => blocked.onblocked?.())
+      return blocked
+    })
+    vi.stubGlobal('indexedDB', { open })
+    const store = await loadStore()
+
+    await expect(store.saveGalleryItem(item('blocked'))).resolves.toBe(false)
+    const retry = store.saveGalleryItem(item('retry'))
+    blocked.onsuccess?.()
+    await expect(retry).resolves.toBe(true)
+    expect(blocked.result.close).toHaveBeenCalledOnce()
+    await expect(store.saveGalleryItem(item('next'))).resolves.toBe(true)
+    expect(open).toHaveBeenCalledTimes(2)
+  })
+
+  it('drops cached tombstones when an unexpectedly closed database is replaced', async () => {
+    const previous = createFakeIndexedDB()
+    const replacement = createFakeIndexedDB()
+    const open = vi.fn(replacement.indexedDB.open).mockImplementationOnce(previous.indexedDB.open)
+    vi.stubGlobal('indexedDB', { open })
+    const store = await loadStore()
+
+    previous.tombstoneIds.add('record')
+    await expect(store.saveGalleryItem(item('record'))).resolves.toBe(true)
+    expect(previous.records.size).toBe(0)
+    previous.db.onclose?.()
+    await expect(store.saveGalleryItem(item('record'))).resolves.toBe(true)
+    expect(replacement.records.has('record')).toBe(true)
   })
 
   it('resolves to true without writing when the item was tombstoned', async () => {

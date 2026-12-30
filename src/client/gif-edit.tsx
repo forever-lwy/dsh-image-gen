@@ -13,7 +13,7 @@ import { GifLightbox, type GifCard, type GifLightboxProps } from './gif-card.js'
 import { GifCommentBar, GifCommentLayer, GifEditChip, GifEditDoneBar, GifEditOverlay, GifEditToggle, fetchGifEditModel, gifEditAvailability, type GifEditAvailability, type GifEditDone, type GifEditPhase } from './gif-comments.js'
 import { composeFallbackPrompt, drawGifSheet, encodeSheetWithinLimit, gifEditRequest, planGifSheet, type GifComment, type GifSheetPlan } from './gif-sheet.js'
 import { originalFromMeta } from './image-result-node.js'
-import { readCanvasImageLimit } from './tl/canvas-selection.js'
+import { readCanvasImageLimit } from './canvas/canvas-export.js'
 
 const noSubscription = () => () => {}
 
@@ -443,10 +443,10 @@ export function GifEditLightbox({ edit, ...props }: GifLightboxProps & { edit: G
 
   useEffect(() => {
     if (!editing) return
-    // A note box handles its own Escape first. In the editor, dismiss only editing.
+    // Bubble phase on the document: a note box stops its own Escape first,
+    // and the card's window listener that closes the lightbox never sees this one.
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
-      event.preventDefault()
       event.stopPropagation()
       leave()
     }
@@ -464,7 +464,6 @@ export function GifEditLightbox({ edit, ...props }: GifLightboxProps & { edit: G
   return <GifLightbox
     {...props}
     wrapClassName={editing ? (view === 'sheet' ? 'is-editing is-sheet' : 'is-editing') : undefined}
-    sheetSize={editing && view === 'sheet' ? sheet?.plan : undefined}
     frameMarks={frames}
     stageOverlay={<>
       <GifCommentLayer player={player} editing={editing} view={view} sheet={sheet} comments={edit.comments} onChange={edit.setComments} t={t} />

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import manifest from '../package.json'
 import * as plugin from '../src/client/index.js'
-import { imageRef } from '../src/client/image-ref.js'
+import { imageRef, toolResultError } from '../src/client/image-ref.js'
 import { IMAGE_RESULT_NODE_KIND } from '../src/client/image-result-node.js'
 
 it('declares the plugin manager providing the settings card slot on both hosts', () => {
@@ -41,6 +41,25 @@ it('connects a late uiSession service and cleans up both session subscriptions o
   expect(list.listeners.size).toBe(0)
   expect(current.listeners.size).toBe(0)
   expect(sources.s1.listeners.size).toBe(0)
+})
+
+it('registers the session panel activity and icon only with the optional DSH 0.3 service', async () => {
+  const h = clientHarness({ connection: {}, remote: { credentials: { describe: vi.fn(), set: vi.fn() } } })
+  const list = snapshotStore({ current: 's1' })
+  h.ctx.provide('sessions', { list, binding: vi.fn(() => undefined) })
+  const fiber = h.ctx.plugin(plugin)
+  await fiber.await()
+  const disposeActivity = vi.fn()
+  const register = vi.fn(() => disposeActivity)
+  h.ctx.provide('sessionPanelActivities', { register })
+  await vi.waitFor(() => expect(register).toHaveBeenCalledOnce())
+  expect(register.mock.calls[0]?.[0]).toMatchObject({ id: 'dsh-image-gen', order: 350 })
+  const injection = h.slotInjections.find(candidate => candidate.name === 'conversation.session.panel.activity.icon')
+  expect(injection).toBeDefined()
+  injection?.factory()
+  expect(h.slotRegistrations.some(({ options }) => options.name === 'conversation.session.panel.activity.icon' && options.key === 'dsh-image-gen')).toBe(true)
+  await fiber.dispose()
+  expect(disposeActivity).toHaveBeenCalledOnce()
 })
 
 const imageResultNodeShape = expect.objectContaining({
@@ -122,7 +141,7 @@ function clientHarness(options: {
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('DSH client compatibility', () => {
-  it('renders every legacy batch image and suppresses duplicate tool cards after promotion', () => {
+  it('renders a legacy batch as one image collection and suppresses duplicate tool cards after promotion', () => {
     const meta = { kind: 'dsh-image-gen-batch', images: ['first', 'second'].map(name => ({
       kind: 'dsh-image-gen',
       attachment: { attachmentId: `sha256:${name}`, mediaType: 'image/png', bytes: 12, width: 32, height: 24 },
@@ -130,7 +149,10 @@ describe('DSH client compatibility', () => {
     })) }
     const block = { kind: 'tool-result', meta }
     const legacy = renderToStaticMarkup(createElement(plugin.GeneratedImagesCard, { block, promoted: false } as never))
-    expect(legacy.match(/<section class="dsh-ig-result"/g)).toHaveLength(2)
+    expect(legacy.match(/<section class="dsh-ig-result"/g)).toHaveLength(1)
+    expect(legacy).toContain('dsh-ig-image-collection')
+    expect(legacy).toContain('1 / 2')
+    expect(legacy).toContain('下载全部图片')
     const promoted = renderToStaticMarkup(createElement(plugin.GeneratedImagesCard, { block, promoted: true } as never))
     expect(promoted).not.toContain('<section')
   })
@@ -260,7 +282,7 @@ describe('DSH client compatibility', () => {
     }
     const toolRegistrations = harness.slotRegistrations.filter(({ options }) =>
       options.name === 'tool.call.toolview')
-    expect(toolRegistrations.map(({ options }) => options.key)).toEqual(['generate_image', 'generate_images', 'edit_image'])
+    expect(toolRegistrations.map(({ options }) => options.key)).toEqual(['generate_image', 'generate_images', 'edit_image', 'generate_video', 'video_result', 'merge_videos', 'plan_video'])
     for (const { options } of toolRegistrations) {
       expect((options.inject as () => unknown)()).toMatchObject({ promoted: true })
     }
@@ -374,6 +396,36 @@ describe('DSH client compatibility', () => {
     await fiber.dispose()
   })
 
+  it('registers the gallery as a global left-sidebar panel', async () => {
+    const harness = clientHarness({ connection: {}, remote: { credentials: { describe: vi.fn(), set: vi.fn() } } })
+    const fiber = harness.ctx.plugin(plugin)
+    await fiber.await()
+
+    expect(harness.registrations.has('main')).toBe(true)
+    expect(harness.registrations.has('sidebar.panellist')).toBe(true)
+    harness.registrations.get('main')?.()
+    harness.registrations.get('sidebar.panellist')?.()
+
+    const main = harness.slotRegistrations.find(({ options }) => options.name === 'main' && options.key === 'image-gen')
+    expect(main).toBeDefined()
+    const selectPanel = vi.fn()
+    harness.ctx.provide('layout', { selectPanel })
+    const standalone = (main?.options.inject as () => { onOpenFullConversation(): void })()
+    expect(standalone).toMatchObject({ inSidebar: false, defaultTab: 'gallery' })
+    standalone.onOpenFullConversation()
+    expect(selectPanel).toHaveBeenCalledWith(null)
+
+    harness.registrations.get('conversation.view')?.()
+    const nested = harness.slotRegistrations.find(({ options }) => options.name === 'conversation.view' && options.id === 'gallery')
+    expect((nested?.options.inject as () => unknown)()).not.toHaveProperty('onOpenFullConversation')
+
+    const panel = harness.slotRegistrations.find(({ options }) => options.name === 'sidebar.panellist' && options.id === 'image-gen')
+    expect(panel?.options).toMatchObject({ order: 15 })
+    expect((panel?.options.label as () => string)()).toBe('视觉创作')
+
+    await fiber.dispose()
+  })
+
   it('puts the studio shortcut beside the model select only when the host has a right sidebar', async () => {
     const harness = clientHarness({ connection: {}, remote: { credentials: { describe: vi.fn(), set: vi.fn() } } })
     const fiber = harness.ctx.plugin(plugin)
@@ -381,7 +433,10 @@ describe('DSH client compatibility', () => {
     const shortcut = () => harness.slotInjections.filter(injection => injection.name === 'conversation.input.right')
       .flatMap(injection => { injection.factory(); return harness.slotRegistrations.filter(({ options }) => options.id === 'image-studio') })
     expect(shortcut()).toHaveLength(0)
-    expect(harness.slotInjections.some(injection => injection.name === 'conversation.input.left')).toBe(false)
+    const left = harness.slotInjections.find(injection => injection.name === 'conversation.input.left')
+    left?.factory()
+    expect(harness.slotRegistrations.filter(({ options }) => options.name === 'conversation.input.left')
+      .map(({ options }) => options.id)).toEqual(['dsh-image-gen.create'])
 
     harness.ctx.provide('sidebarRight', { openTab: vi.fn(), close: vi.fn(), active: vi.fn() })
     await vi.waitFor(() => expect(shortcut().length).toBeGreaterThan(0))
@@ -489,6 +544,22 @@ describe('DSH client compatibility', () => {
         subCalls: [],
       }
       expect(imageRef(textOnlyResult as never)).toBeUndefined()
+    })
+
+    it('exposes a failed image tool result so the card cannot stay in a loading state', () => {
+      const failedResult = {
+        kind: 'tool-result' as const,
+        seq: 5,
+        time: 5000,
+        callId: 'call-5',
+        call: { name: 'generate_image', argsRaw: '{}' },
+        callTime: 4900,
+        content: [{ type: 'text' as const, text: 'provider failed' }],
+        isError: true,
+        error: { name: 'Error', code: 'upstream-failed', reason: 'provider failed' },
+        subCalls: [],
+      }
+      expect(toolResultError(failedResult as never)).toBe('provider failed')
     })
   })
 })
